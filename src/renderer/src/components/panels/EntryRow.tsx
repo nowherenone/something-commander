@@ -23,7 +23,7 @@ function DriveSizeBar({ driveId, pluginId }: { driveId: string; pluginId?: strin
 
   return (
     <span className={styles.driveBar}>
-      <span className={styles.driveBarFill} style={{ width: `${usedPct}%`, display: 'block', height: '100%' }} />
+      <span className={styles.driveBarFill} style={{ width: `${usedPct}%` }} />
     </span>
   )
 }

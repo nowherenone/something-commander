@@ -9,6 +9,8 @@ interface DragState {
   dragSourcePluginId: string | null
   dragSourceLocationId: string | null
   dropTargetPanelId: PanelId | null
+  /** `Date.now()` when the current drag started (0 when idle). */
+  dragStartedAt: number
   /** An OS-level drag (from Finder/Explorer) is hovering the app (F-16). */
   externalDrag: boolean
   /** Folder row currently highlighted as the drop target (F-16). */
@@ -33,6 +35,7 @@ export const useDragStore = create<DragState>((set) => ({
   dragSourcePluginId: null,
   dragSourceLocationId: null,
   dropTargetPanelId: null,
+  dragStartedAt: 0,
   externalDrag: false,
   rowDropTargetId: null,
 
@@ -43,7 +46,8 @@ export const useDragStore = create<DragState>((set) => ({
       draggedEntries: entries,
       dragSourcePluginId: pluginId,
       dragSourceLocationId: locationId,
-      dropTargetPanelId: null
+      dropTargetPanelId: null,
+      dragStartedAt: Date.now()
     }),
 
   setDropTarget: (panelId) => set({ dropTargetPanelId: panelId }),
@@ -64,6 +68,7 @@ export const useDragStore = create<DragState>((set) => ({
       dragSourcePluginId: null,
       dragSourceLocationId: null,
       dropTargetPanelId: null,
+      dragStartedAt: 0,
       externalDrag: false,
       rowDropTargetId: null
     })

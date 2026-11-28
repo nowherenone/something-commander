@@ -29,23 +29,26 @@ Selection and navigation work the way they always have: **Tab** swaps panels, **
 | `Ctrl+T` / `Ctrl+W` | New / close tab | `Ctrl+L` | Focus address bar |
 | `Ctrl+D` | Drive menu | `Ctrl+C` | Copy selected names |
 
-Every binding is remappable in **F9 → Keybindings**, if your fingers disagree with our defaults.
+More Total Commander habits that work: `Alt+←/→` folder history, `Ctrl+S` quick filter (`Ctrl+Alt+letter` starts one), `Ctrl+U` swap panels, `Ctrl+←/→` open the folder in the other panel, `Ctrl+\` root, `Ctrl+PgUp/PgDn`, `Ctrl+Tab` next tab, `Ctrl+F3…F6` sort, `Shift+F4` new file, `Shift+F5` copy in place, `Shift+F6` rename, `Shift+Del` delete permanently. `Ctrl+Shift+P` opens a command palette that lists everything with its shortcut.
+
+Bindings are remappable in **F9 → Keyboard**: click a shortcut, press the new keys.
 
 ### Two deliberate departures
 
 - **Ctrl+C copies the selected file names**, not "compare directories". It's the entrenched clipboard convention; compare lives on `Ctrl+Shift+C`.
-- **F2 renames** (Total Commander habit) — `Ctrl+Enter` also works.
+- **F2 renames.** `Ctrl+Enter` is back to its Total Commander job: it drops the cursor file's name into the command line.
 
 ## What it does
 
 - **Real file operations with a queue.** Copy/move/delete run through an operation pipeline with progress, cancellation, and a minimized-operations tray — big jobs don't freeze the panels.
-- **Archives as folders.** Browse into zip, 7z, tar, rar and friends; pack with `Alt+F5`, extract with `Alt+F9`.
+- **Archives as folders.** Browse into zip, 7z, tar and friends — including an archive inside an archive, and archives on network drives (read-only there); pack with `Alt+F5`, extract with `Alt+F9`.
 - **Network filesystems as plugins.** SFTP, SMB, and S3 buckets mount into the same two panels — copy from a bucket to an SSH box with F5 like it's two floppies.
 - **Compare directories** (`Ctrl+Shift+C`), asymmetric-copy aware, with color-coded newer/older/orphan files.
 - **Multi-rename tool** (`Ctrl+M`) for the "rename 300 photos" evening.
 - **F3 view / F4 edit** with a built-in viewer and editor.
 - **Quick view** (`Ctrl+Q`) previews the cursor's file without leaving the list.
-- **Command line** at the bottom of the panel — runs in the active panel's directory, with history. Your shell, your PATH.
+- **Command line** that needs no click — just start typing in a panel. `Ctrl+Enter` / `Ctrl+Shift+Enter` insert the file name / full path, `Ctrl+P` the current directory, `cd` moves the panel, `Ctrl+E` recalls history. Runs in the active panel's directory. Your shell, your PATH.
+- **Delete goes to the trash** (`F8` / `Delete`) on local disks; `Shift+Delete` erases for good.
 - **Four themes**, including a **Classic** skin — the blue-and-yellow you're nostalgic for is one settings click away. Font, font size, and row height are configurable too, because 24px rows at 13px mono is a feature, not a bug.
 
 ## Building from source

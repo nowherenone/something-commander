@@ -4,7 +4,10 @@ import App from './App'
 import { ViewerPage } from './pages/ViewerPage'
 import { EditorPage } from './pages/EditorPage'
 import { TestHarness } from './pages/TestHarness'
+import { installDragGuards } from './utils/drag-guards'
 import './styles/global.css'
+
+installDragGuards()
 
 function Router(): React.JSX.Element {
   const hash = window.location.hash

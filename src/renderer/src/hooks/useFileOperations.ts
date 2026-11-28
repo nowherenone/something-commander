@@ -9,9 +9,13 @@ import {
   parseCopyMoveDestInput,
   wouldCopyIntoSelf
 } from '../utils/entry-helpers'
+import { joinLocation } from '@shared/location-id'
 import { startOperationQueue, resolveOverwriteAction } from '../services/file-operation-service'
 import { showToast } from '../components/layout/Toast'
+import { resolvePackTarget, toArchiveRootEntries } from '../utils/archive-ops'
 import type { Entry } from '@shared/types'
+
+const normalizeId = (id: string): string => (id.length > 1 ? id.replace(/[\\/]+$/, '') : id)
 
 export interface PendingOperation {
   type: 'copy' | 'move' | 'delete' | 'pack' | 'unpack'
@@ -20,6 +24,8 @@ export interface PendingOperation {
   sourcePluginId: string
   destDir: string
   destPluginId: string
+  /** Delete only: skip the trash (Shift+Delete). */
+  permanent?: boolean
 }
 
 // Re-exported so the overwrite prompt UI (OperationDialog) keeps its import.
@@ -89,37 +95,67 @@ export function useFileOperations() {
   )
 
   const handleCopy = useCallback(() => queueTwoPanelOp('copy'), [queueTwoPanelOp])
-  const handleMove = useCallback(() => queueTwoPanelOp('move'), [queueTwoPanelOp])
 
-  const handleDelete = useCallback(() => {
+  /** Shift+F5 — duplicate the file under the cursor in its own folder, under a new name. */
+  const handleCopyInPlace = useCallback(() => {
     const { selected, tab } = getSelectedEntries()
-    if (selected.length === 0) {
-      showToast('Nothing selected')
+    if (selected.length !== 1 || selected[0].isContainer || !tab.locationId) {
+      showToast('Copy in place works on a single file')
       return
     }
-
-    // "Confirm before delete" off → enqueue straight away (setting honored).
-    if (!useSettingsStore.getState().confirmDelete) {
-      useOperationsStore.getState().enqueue({
-        type: 'delete',
-        sourceEntries: selected,
-        sourcePluginId: tab.pluginId,
-        destinationDisplay: '',
-        destinationLocationId: '',
-        destinationPluginId: tab.pluginId
-      })
-      return
-    }
-
+    const name = selected[0].name
+    const dot = name.lastIndexOf('.')
+    const copyName = dot > 0 ? `${name.slice(0, dot)} copy${name.slice(dot)}` : `${name} copy`
     setPendingOp({
-      type: 'delete',
+      type: 'copy',
       entries: selected,
       sourceDir: tab.locationDisplay,
       sourcePluginId: tab.pluginId,
-      destDir: '',
+      destDir: joinLocation(tab.pluginId, tab.locationId, copyName),
       destPluginId: tab.pluginId
     })
   }, [getSelectedEntries])
+  const handleMove = useCallback(() => queueTwoPanelOp('move'), [queueTwoPanelOp])
+
+  const requestDelete = useCallback(
+    (permanent: boolean) => {
+      const { selected, tab } = getSelectedEntries()
+      if (selected.length === 0) {
+        showToast('Nothing selected')
+        return
+      }
+
+      // "Confirm before delete" off → enqueue straight away (setting honored).
+      // A permanent delete always asks: there is no trash to recover from.
+      if (!useSettingsStore.getState().confirmDelete && !permanent) {
+        useOperationsStore.getState().enqueue({
+          type: 'delete',
+          sourceEntries: selected,
+          sourcePluginId: tab.pluginId,
+          destinationDisplay: '',
+          destinationLocationId: '',
+          destinationPluginId: tab.pluginId
+        })
+        return
+      }
+
+      setPendingOp({
+        type: 'delete',
+        entries: selected,
+        sourceDir: tab.locationDisplay,
+        sourcePluginId: tab.pluginId,
+        destDir: '',
+        destPluginId: tab.pluginId,
+        permanent
+      })
+    },
+    [getSelectedEntries]
+  )
+
+  /** F8 / Delete: to the trash where the plugin has one. */
+  const handleDelete = useCallback(() => requestDelete(false), [requestDelete])
+  /** Shift+Delete / Shift+F8: erase, never the trash. */
+  const handleDeletePermanent = useCallback(() => requestDelete(true), [requestDelete])
 
   const confirmOperation = useCallback((destInput: string) => {
     if (!pendingOp) return
@@ -127,17 +163,24 @@ export function useFileOperations() {
 
     if (pendingOp.type === 'pack') {
       // destInput is the full archive path (e.g. D:\dest\archive.zip)
+      const target = resolvePackTarget(destInput, pendingOp.destPluginId)
+      if (!target.ok) {
+        showToast(target.error, { variant: 'error', duration: 6000 })
+        return
+      }
       useOperationsStore.getState().enqueue({
         type: 'copy',
         sourceEntries: pendingOp.entries,
         sourcePluginId: pendingOp.sourcePluginId,
         destinationDisplay: destInput,
-        destinationLocationId: destInput + '::',
+        destinationLocationId: target.destinationLocationId,
         destinationPluginId: 'archive'
       })
     } else if (pendingOp.type === 'unpack') {
-      // Transform archive file entries to archive-root entries (archivePath::)
-      const archiveRootEntries = pendingOp.entries.map((e) => ({ ...e, id: e.id + '::' }))
+      // Transform archive file entries to archive-root entries (archiveRef::).
+      // The ref carries the source plugin so archives on sftp / smb / s3 (or
+      // inside another archive) are read through that plugin.
+      const archiveRootEntries = toArchiveRootEntries(pendingOp.entries, pendingOp.sourcePluginId)
       useOperationsStore.getState().enqueue({
         type: 'copy',
         sourceEntries: archiveRootEntries,
@@ -154,7 +197,8 @@ export function useFileOperations() {
         sourcePluginId: pendingOp.sourcePluginId,
         destinationDisplay: '',
         destinationLocationId: '',
-        destinationPluginId: pendingOp.sourcePluginId
+        destinationPluginId: pendingOp.sourcePluginId,
+        permanent: pendingOp.permanent
       })
     } else {
       // copy / move — single file may include a renamed destination file name
@@ -171,6 +215,22 @@ export function useFileOperations() {
       if (wouldCopyIntoSelf(pendingOp.entries, parsed.destDir)) {
         showToast('Cannot copy into self or subfolder')
         return
+      }
+      // Copying or moving something onto itself would at best do nothing and
+      // at worst truncate the file it is reading from.
+      if (pendingOp.sourcePluginId === pendingOp.destPluginId) {
+        const ontoItself = pendingOp.entries.some((e) => {
+          const target = joinLocation(
+            pendingOp.destPluginId,
+            parsed.destDir,
+            (isSingleFile && parsed.destFileName) || e.name
+          )
+          return normalizeId(target) === normalizeId(e.id)
+        })
+        if (ontoItself) {
+          showToast('Source and destination are the same')
+          return
+        }
       }
       const display =
         isSingleFile && parsed.destFileName
@@ -252,8 +312,10 @@ export function useFileOperations() {
 
   return {
     handleCopy,
+    handleCopyInPlace,
     handleMove,
     handleDelete,
+    handleDeletePermanent,
     handlePack,
     handleUnpack,
     pendingOp,

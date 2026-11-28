@@ -31,11 +31,25 @@ export function ColumnHeaders({ sortConfig, onSort }: ColumnHeadersProps): React
           }
           onClick={() => onSort(col.field)}
         >
-          {col.label}
+          <span className={styles.headerLabel}>{col.label}</span>
           {sortConfig.field === col.field && (
-            <span className={styles.sortArrow} aria-hidden="true">
-              {sortConfig.direction === 'asc' ? ' \u25B2' : ' \u25BC'}
-            </span>
+            <svg
+              className={styles.sortArrow}
+              data-direction={sortConfig.direction}
+              width="8"
+              height="8"
+              viewBox="0 0 8 8"
+              fill="none"
+              aria-hidden="true"
+            >
+              <path
+                d="M1 5.25 4 2.25l3 3"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
           )}
         </div>
       ))}

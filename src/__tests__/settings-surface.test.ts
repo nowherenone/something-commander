@@ -30,7 +30,11 @@ describe('Settings surface (shipped source)', () => {
   it('uses shared dialog/settings classes instead of large inline chrome blocks', () => {
     expect(src).toContain('styles.settingsLayout')
     expect(src).toContain('styles.settingsRow')
-    expect(src).toContain('styles.dataTable')
+    // The shortcuts table lives in the keybinding editor the Keyboard tab renders.
+    expect(src).toContain('<KeybindingsEditor />')
+    expect(
+      readFileSync(resolve(__dirname, '../renderer/src/components/dialogs/KeybindingsEditor.tsx'), 'utf8')
+    ).toContain('dialogStyles.dataTable')
     expect(src).toContain('styles.colorPickerRow')
     // No multi-property style={{ width, height, padding... }} color inputs
     expect(src).not.toMatch(/type="color"[\s\S]{0,80}style=\{\{/)

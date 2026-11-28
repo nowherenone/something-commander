@@ -7,6 +7,14 @@
  * slash in the internal part, etc.).
  */
 
+import {
+  canonicalDirLocation,
+  isRemoteArchiveRef,
+  parseRemoteArchiveRef,
+  splitArchiveId,
+  splitLocation
+} from '@shared/location-id'
+
 const SEP = '::'
 
 export function isArchivePath(locationId: string): boolean {
@@ -25,22 +33,6 @@ export function parseArchivePath(locationId: string): ArchivePathParts {
   return { archive, internal }
 }
 
-const ARCHIVE_EXTENSIONS = new Set([
-  '.zip', '.jar', '.tar', '.tar.gz', '.tgz', '.tar.bz2', '.tbz2', '.tar.xz', '.txz', '.7z'
-])
-
-function getArchiveExtension(filePath: string): string {
-  const lower = filePath.toLowerCase()
-  const compound = ['.tar.gz', '.tar.bz2', '.tar.xz', '.tar.zst', '.tar.lz4'] as const
-  const aliases: Record<string, string> = { '.tgz': '.tar.gz', '.tbz2': '.tar.bz2', '.txz': '.tar.xz' }
-  const simple = lower.slice(lower.lastIndexOf('.'))
-  if (aliases[simple]) return aliases[simple]
-  for (const ext of compound) {
-    if (lower.endsWith(ext)) return ext
-  }
-  return simple
-}
-
 /**
  * Split an archive location id into archive file path + internal path.
  * Handles remote refs like `sftp:conn::remote/file.zip::folder/`.
@@ -51,21 +43,31 @@ export function parseArchiveLocation(locationId: string): ArchivePathParts {
 }
 
 function parseArchiveLocationParts(locationId: string): [string, string] {
-  const parts = locationId.split(SEP)
-  if (parts.length <= 1) return [locationId, '']
+  // Boundary detection (remote `sftp:conn::…`, nested `archive:…` refs) lives
+  // in the shared codec so main and renderer cannot drift apart.
+  const [archive, internal] = splitArchiveId(locationId)
+  return [archive, internal.replace(/\\/g, '/').replace(/^\//, '')]
+}
 
-  for (let i = 0; i < parts.length - 1; i++) {
-    const candidate = parts.slice(0, i + 1).join(SEP)
-    const ext = getArchiveExtension(candidate)
-    if (ext && ARCHIVE_EXTENSIONS.has(ext)) {
-      const internal = parts.slice(i + 1).join(SEP).replace(/\\/g, '/').replace(/^\//, '')
-      return [candidate, internal]
-    }
+/**
+ * Where "go up" leads when leaving the root of an archive: the directory
+ * that holds the archive file, on the plugin that owns it. Works for local
+ * archives, archives on sftp / s3 / smb (whose own ids contain `::` or none
+ * at all) and archives nested inside another archive.
+ */
+export function archiveExitTarget(
+  locationId: string
+): { pluginId: string; locationId: string | null } | null {
+  const { archive } = parseArchivePath(locationId)
+  if (!archive) return null
+  const owner = isRemoteArchiveRef(archive)
+    ? parseRemoteArchiveRef(archive)
+    : { pluginId: 'local-filesystem', entryId: archive }
+  const { parent } = splitLocation(owner.pluginId, owner.entryId)
+  return {
+    pluginId: owner.pluginId,
+    locationId: parent ? canonicalDirLocation(owner.pluginId, parent) : null
   }
-
-  const archive = parts[0]
-  const internal = parts.slice(1).join(SEP).replace(/\\/g, '/').replace(/^\//, '')
-  return [archive, internal]
 }
 
 export function joinArchivePath(archive: string, internal: string): string {

@@ -29,9 +29,30 @@ const DEFAULT_KEYBINDINGS: Keybinding[] = [
   { key: 'F7', action: 'mkdir' },
   { key: 'F7', alt: true, action: 'search' },
   { key: 'F2', action: 'rename' },
-  { key: 'Enter', ctrl: true, action: 'rename' },
+  { key: 'F6', shift: true, action: 'rename' },
+  { key: 'F1', action: 'about' },
+  { key: 'p', ctrl: true, shift: true, action: 'commandPalette' },
+  { key: 'F4', shift: true, action: 'newFile' },
+  { key: 'F5', shift: true, action: 'copyInPlace' },
+  // Total Commander navigation.
+  { key: 'ArrowLeft', alt: true, action: 'historyBack' },
+  { key: 'ArrowRight', alt: true, action: 'historyForward' },
+  { key: 'ArrowLeft', ctrl: true, action: 'openInLeft' },
+  { key: 'ArrowRight', ctrl: true, action: 'openInRight' },
+  { key: 'u', ctrl: true, action: 'swapPanels' },
+  { key: 'z', alt: true, action: 'matchPanels' },
+  { key: '\\', ctrl: true, action: 'goRoot' },
+  { key: 'Tab', ctrl: true, action: 'nextTab' },
+  { key: 'Tab', ctrl: true, shift: true, action: 'prevTab' },
+  { key: 's', ctrl: true, action: 'quickFilter' },
+  { key: 'F3', ctrl: true, action: 'sortByName' },
+  { key: 'F4', ctrl: true, action: 'sortByExt' },
+  { key: 'F5', ctrl: true, action: 'sortByDate' },
+  { key: 'F6', ctrl: true, action: 'sortBySize' },
   { key: 'F8', action: 'delete' },
   { key: 'Delete', action: 'delete' },
+  { key: 'F8', shift: true, action: 'deletePermanent' },
+  { key: 'Delete', shift: true, action: 'deletePermanent' },
   { key: 'F9', action: 'settings' },
   { key: 'F9', alt: true, action: 'unpack' },
   { key: 'F1', alt: true, action: 'driveMenuLeft' },
@@ -70,20 +91,26 @@ function bindingKey(b: Keybinding): string {
 }
 
 /**
- * Migrate bindings saved before a defaults change. Saved arrays replace the
- * defaults wholesale, so a rebind in code would otherwise never reach users
- * who have a stored copy. v2 changes: Ctrl+C is copyNames (was compare),
- * compare moved to Ctrl+Shift+C. Old entries for those chords are dropped and
- * the new defaults appended unless the user's blob already defines the chord.
+ * Bring a saved binding list up to date with the defaults. A saved array
+ * replaces the defaults wholesale, so commands added in code would otherwise
+ * never reach users who have a stored copy.
+ *  - v2: Ctrl+C is copyNames (was compare); compare moved to Ctrl+Shift+C.
+ *  - v3: Ctrl+Enter no longer renames (it feeds the command line).
+ *  - Any default whose action the saved list doesn't mention is appended,
+ *    unless the user already gave that chord to something else.
  */
-function migrateBindings(saved: Keybinding[]): Keybinding[] {
+export function migrateBindings(saved: Keybinding[]): Keybinding[] {
   const stale = new Set([
-    bindingKey({ key: 'c', ctrl: true, action: 'compare' })
+    bindingKey({ key: 'c', ctrl: true, action: 'compare' }),
+    bindingKey({ key: 'Enter', ctrl: true, action: 'rename' })
   ])
-  const filtered = saved.filter((b) => !stale.has(bindingKey(b)))
-  const present = new Set(filtered.map(bindingKey))
+  const filtered = saved.filter(
+    (b) => !(stale.has(bindingKey(b)) && (b.action === 'compare' || b.action === 'rename'))
+  )
+  const chords = new Set(filtered.map(bindingKey))
+  const actions = new Set(filtered.map((b) => b.action))
   const additions = DEFAULT_KEYBINDINGS.filter(
-    (b) => ['copyNames', 'compare'].includes(b.action) && !present.has(bindingKey(b))
+    (b) => !actions.has(b.action) && !chords.has(bindingKey(b))
   )
   return additions.length > 0 ? [...filtered, ...additions] : filtered
 }
@@ -132,6 +159,7 @@ export const useKeybindingsStore = create<KeybindingsState>((set, get) => ({
     localStorage.removeItem('flemanager-keybindings')
     set({ bindings: [...DEFAULT_KEYBINDINGS] })
   },
+
 
   matchAction: (e) => matchBinding(get().bindings, e)
 }))

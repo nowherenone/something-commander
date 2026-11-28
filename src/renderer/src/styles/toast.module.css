@@ -2,12 +2,13 @@
 
 .container {
   position: fixed;
-  bottom: calc(var(--fnbar-height) + var(--space-4));
-  right: var(--space-4);
+  /* Clear the function-key bar AND the panel status bar beneath the lists */
+  bottom: calc(var(--fnbar-height) + var(--statusbar-height) + var(--space-4));
+  right: var(--space-5);
   display: flex;
   flex-direction: column-reverse;
   align-items: flex-end;
-  gap: var(--space-2);
+  gap: var(--space-3);
   z-index: var(--z-toast);
   pointer-events: none;
   max-width: min(360px, calc(100vw - 20px));
@@ -22,13 +23,13 @@
   background: var(--bg-elevated);
   border: var(--border-width) solid var(--border-color);
   border-left: 3px solid var(--border-color);
-  border-radius: var(--radius-xs);
-  padding: var(--space-4) var(--space-5);
+  border-radius: var(--radius-sm);
+  padding: var(--space-4) var(--space-4) var(--space-4) var(--space-5);
   font-size: var(--font-size-small);
   font-family: var(--font-ui);
   font-weight: 400;
   color: var(--text-primary);
-  box-shadow: var(--shadow-sm);
+  box-shadow: var(--shadow-float);
   pointer-events: auto;
   cursor: pointer;
   animation: toastIn 0.15s ease-out;
@@ -85,7 +86,7 @@
   background: transparent;
   color: var(--text-muted);
   cursor: pointer;
-  font-size: 14px;
+  font-size: var(--font-size-title);
   line-height: 1;
 }
 
@@ -127,9 +128,10 @@
 
 .overflowChip {
   pointer-events: none;
-  padding: 2px var(--space-3);
+  padding: var(--space-1) var(--space-4);
   border: var(--border-width) solid var(--border-color);
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-pill);
+  box-shadow: var(--shadow-float);
   background: var(--bg-elevated);
   color: var(--text-secondary);
   font-size: var(--font-size-tiny);

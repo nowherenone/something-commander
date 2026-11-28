@@ -8,6 +8,7 @@ import { useOperationsStore } from '../../stores/operations-store'
 import { dispatchCommand } from '../../commands/registry'
 import { showToast } from '../../components/layout/Toast'
 import { wouldCopyIntoSelf } from '../../utils/entry-helpers'
+import { classifyDrop } from '../../utils/drop-classify'
 import styles from '../../styles/file-list.module.css'
 
 interface FileListProps {
@@ -109,10 +110,7 @@ export function FileList({
 
   /** OS files dragged in from Finder/Explorer land as a copy op (F-16). */
   const enqueueExternalCopy = useCallback(
-    async (files: File[], destDisplay: string, destLocationId: string, destPluginId: string) => {
-      const paths = files
-        .map((f) => window.api.util.getPathForFile(f))
-        .filter((p) => !!p)
+    (paths: string[], destDisplay: string, destLocationId: string, destPluginId: string) => {
       if (paths.length === 0) {
         showToast('Could not read the dropped files')
         return
@@ -140,19 +138,33 @@ export function FileList({
     []
   )
 
+  /**
+   * What this drop is, judged by its payload (see classifyDrop): our own rows
+   * coming back from a native drag, or files from another application.
+   */
+  const readDrop = useCallback((e: React.DragEvent) => {
+    const files = Array.from(e.dataTransfer.files)
+    const paths = files.map((f) => window.api.util.getPathForFile(f)).filter((p) => !!p)
+    const kind = classifyDrop(useDragStore.getState(), files.length > 0 ? paths : null)
+    return { kind, paths }
+  }, [])
+
   const handleDragOver = useCallback(
     (e: React.DragEvent) => {
       const dragState = useDragStore.getState()
-      const external =
-        !dragState.isDragging && Array.from(e.dataTransfer.types).includes('Files')
-      if (!dragState.isDragging && !external) return
+      const hasFiles = Array.from(e.dataTransfer.types).includes('Files')
+      if (!dragState.isDragging && !hasFiles) return
 
-      if (external) {
-        // OS drop onto the hovered panel → copy into this directory (F-16).
+      if (hasFiles) {
+        // A file payload is always droppable here: it is either an OS drop
+        // (copy into this directory, F-16) or our own native drag. Which one
+        // is only knowable at drop time, so never refuse it on hover — a
+        // drag store left over from an earlier drag must not block the drop.
         e.preventDefault()
-        e.dataTransfer.dropEffect = 'copy'
-        useDragStore.getState().setExternalDrag(true)
-        useDragStore.getState().setDropTarget(panelId)
+        const ownPanel = dragState.isDragging && dragState.dragSourcePanelId === panelId
+        e.dataTransfer.dropEffect = !dragState.isDragging || ownPanel || e.ctrlKey ? 'copy' : 'move'
+        if (!dragState.isDragging) useDragStore.getState().setExternalDrag(true)
+        if (!ownPanel) useDragStore.getState().setDropTarget(panelId)
         return
       }
       if (dragState.dragSourcePanelId === panelId) {
@@ -172,9 +184,11 @@ export function FileList({
     (e: React.DragEvent, destOverride?: { display: string; locationId: string }) => {
       e.preventDefault()
       const dragState = useDragStore.getState()
-      const externalFiles =
-        !dragState.isDragging && e.dataTransfer.files.length > 0
-      if (!dragState.isDragging && !externalFiles) return
+      const { kind, paths } = readDrop(e)
+      if (kind === 'none') {
+        useDragStore.getState().endDrag()
+        return
+      }
 
       const destTab = usePanelStore.getState().getActiveTab(panelId)
       const destDisplay = destOverride?.display ?? destTab.locationDisplay
@@ -185,13 +199,16 @@ export function FileList({
         return
       }
 
-      if (externalFiles) {
-        void enqueueExternalCopy(
-          Array.from(e.dataTransfer.files),
-          destDisplay,
-          destLocationId,
-          destTab.pluginId
-        )
+      if (kind === 'external') {
+        enqueueExternalCopy(paths, destDisplay, destLocationId, destTab.pluginId)
+      } else if (
+        dragState.dragSourcePluginId === destTab.pluginId &&
+        dragState.dragSourceLocationId === destLocationId
+      ) {
+        // Dropped back into the directory it came from — nothing to do.
+      } else if (wouldCopyIntoSelf(dragState.draggedEntries, destLocationId)) {
+        // A folder dropped into its own subtree (other panel showing a subfolder).
+        showToast('Cannot move into self or subfolder')
       } else {
         const isCrossPlugin = dragState.dragSourcePluginId !== destTab.pluginId
         const opType = e.ctrlKey || isCrossPlugin ? 'copy' : 'move'
@@ -207,7 +224,7 @@ export function FileList({
 
       useDragStore.getState().endDrag()
     },
-    [panelId, enqueueExternalCopy]
+    [panelId, enqueueExternalCopy, readDrop]
   )
 
   // Folder-row drops (F-16): internal same-panel moves into a subfolder,
@@ -225,6 +242,7 @@ export function FileList({
         !external &&
         usePanelStore.getState().getActiveTab(panelId).pluginId !== dragState.dragSourcePluginId
       e.dataTransfer.dropEffect = external || crossDevice || e.ctrlKey ? 'copy' : 'move'
+      if (external) useDragStore.getState().setExternalDrag(true)
       useDragStore.getState().setDropTarget(panelId)
       useDragStore.getState().setRowDropTarget(entry.id)
     },
@@ -235,14 +253,14 @@ export function FileList({
     (entry: Entry, e: React.DragEvent) => {
       e.stopPropagation()
       const dragState = useDragStore.getState()
-      const externalFiles =
-        !dragState.isDragging && e.dataTransfer.files.length > 0
-      if (!dragState.isDragging && !externalFiles) return
+      const { kind } = readDrop(e)
 
       if (
-        !externalFiles &&
-        wouldCopyIntoSelf(dragState.draggedEntries, entry.id)
+        kind === 'internal' &&
+        (dragState.draggedEntries.some((d) => d.id === entry.id) ||
+          wouldCopyIntoSelf(dragState.draggedEntries, entry.id))
       ) {
+        e.preventDefault()
         showToast('Cannot move into self or subfolder')
         useDragStore.getState().endDrag()
         return
@@ -255,7 +273,7 @@ export function FileList({
       const display = base ? `${base.replace(/[\\/]+$/, '')}${sep}${entry.name}` : entry.name
       void handleDrop(e, { display, locationId: entry.id })
     },
-    [panelId, handleDrop]
+    [panelId, handleDrop, readDrop]
   )
 
   const handleRowDragLeave = useCallback((entry: Entry, e: React.DragEvent) => {

@@ -1,7 +1,7 @@
 import React, { useEffect, useState, useCallback, useRef } from 'react'
 import { formatSize } from '../utils/format'
 import { useSizeFormat } from '../stores/settings-store'
-import { formatHexLines } from '../utils/hex'
+import { bytesToHex, bytesToText, formatHexLines } from '../utils/hex'
 import { FileContentView } from '../components/FileContentView'
 import { useEscapeKey } from '../hooks/useEscapeKey'
 import { parseEditorPath } from '../utils/editor-path'
@@ -84,7 +84,7 @@ export function ViewerPage({ filePath }: ViewerPageProps): React.JSX.Element {
           )
           const hexContent = hexRes.data || initial.data || ''
           const hexLines = formatHexLines(
-            typeof hexContent === 'string' ? hexContent : Buffer.from(hexContent).toString('hex')
+            typeof hexContent === 'string' ? hexContent : bytesToHex(hexContent)
           )
           linesRef.current = hexLines
           allLoadedRef.current = true
@@ -140,7 +140,7 @@ export function ViewerPage({ filePath }: ViewerPageProps): React.JSX.Element {
         typeof result.data === 'string'
           ? result.data
           : result.data
-            ? Buffer.from(result.data).toString('utf-8')
+            ? bytesToText(result.data)
             : ''
       if (result.error || !chunkData) {
         allLoadedRef.current = true

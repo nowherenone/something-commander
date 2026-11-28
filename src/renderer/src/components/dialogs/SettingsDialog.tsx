@@ -5,6 +5,7 @@ import {
   type ColorOverrideKey,
   type ThemeName
 } from '../../stores/settings-store'
+import { KeybindingsEditor } from './KeybindingsEditor'
 import { Modal } from '../primitives/Modal'
 import { showToast } from '../layout/Toast'
 import { usePanelStore } from '../../stores/panel-store'
@@ -25,24 +26,6 @@ const TABS = [
 ] as const
 
 type TabId = (typeof TABS)[number]['id']
-
-const KEYBOARD_SHORTCUTS: ReadonlyArray<readonly [string, string]> = [
-  ['Tab', 'Switch panel'],
-  ['Enter', 'Open / navigate into'],
-  ['Backspace', 'Go to parent'],
-  ['Space', 'Select/deselect + calc folder size'],
-  ['Insert', 'Toggle select + move down'],
-  ['F2', 'Rename'],
-  ['F3 / F4', 'View / Edit'],
-  ['F5 / F6', 'Copy / Move'],
-  ['F7 / F8', 'New folder / Delete'],
-  ['F9', 'Settings'],
-  ['Ctrl+T / W', 'New / close tab'],
-  ['Ctrl+H', 'Toggle hidden files'],
-  ['Ctrl+C', 'Copy selected names'],
-  ['Ctrl+L', 'Focus address bar'],
-  ['Alt+F7', 'Search']
-]
 
 /** Effective color currently applied to the document for the given variable. */
 function currentColor(key: ColorOverrideKey): string {
@@ -358,24 +341,7 @@ export function SettingsDialog({ onClose }: SettingsDialogProps): React.JSX.Elem
             </>
           )}
 
-          {activeTab === 'keyboard' && (
-            <div className={styles.settingsGroup}>
-              <div className={styles.settingsGroupTitle}>Shortcuts</div>
-              <p className={styles.settingsHint}>Read-only reference. Custom binding editor is not exposed here.</p>
-              <table className={styles.dataTable}>
-                <tbody>
-                  {KEYBOARD_SHORTCUTS.map(([key, desc]) => (
-                    <tr key={key}>
-                      <td style={{ width: '38%', fontFamily: 'var(--font-mono)', color: 'var(--accent)' }}>
-                        {key}
-                      </td>
-                      <td className={styles.mutedText}>{desc}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
+          {activeTab === 'keyboard' && <KeybindingsEditor />}
         </div>
       </div>
     </Modal>

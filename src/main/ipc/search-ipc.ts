@@ -2,6 +2,7 @@ import { ipcMain } from 'electron'
 import * as fs from 'fs/promises'
 import * as path from 'path'
 import { IPC_CHANNELS } from '@shared/types/ipc-channels'
+import { contentPatternToRegExp, globToRegExp } from '@shared/glob'
 
 async function calcFolderSize(dirPath: string): Promise<number> {
   let total = 0
@@ -36,8 +37,8 @@ async function searchFiles(
   maxResults: number
 ): Promise<SearchResult[]> {
   const results: SearchResult[] = []
-  const regex = new RegExp(pattern.replace(/\*/g, '.*').replace(/\?/g, '.'), 'i')
-  const contentRegex = contentPattern ? new RegExp(contentPattern, 'i') : null
+  const regex = globToRegExp(pattern)
+  const contentRegex = contentPattern ? contentPatternToRegExp(contentPattern) : null
 
   async function walk(dir: string): Promise<void> {
     if (results.length >= maxResults) return

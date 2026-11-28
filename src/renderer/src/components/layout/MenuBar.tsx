@@ -36,9 +36,12 @@ const MENUS: MenuDef[] = [
       { label: '', action: '', separator: true },
       { label: 'Copy', shortcut: 'F5', action: 'copy' },
       { label: 'Move', shortcut: 'F6', action: 'move' },
+      { label: 'Copy in Place', shortcut: 'Shift+F5', action: 'copyInPlace' },
       { label: 'New Folder', shortcut: 'F7', action: 'mkdir' },
+      { label: 'New File', shortcut: 'Shift+F4', action: 'newFile' },
       { label: 'Rename', shortcut: 'F2', action: 'rename' },
       { label: 'Delete', shortcut: 'F8', action: 'delete' },
+      { label: 'Delete Permanently', shortcut: 'Shift+Del', action: 'deletePermanent' },
       { label: '', action: '', separator: true },
       { label: 'Pack to ZIP', shortcut: 'Alt+F5', action: 'pack' },
       { label: 'Unpack ZIP', shortcut: 'Alt+F9', action: 'unpack' },
@@ -67,6 +70,12 @@ const MENUS: MenuDef[] = [
       { label: 'Info', shortcut: 'Ctrl+3', action: 'viewInfo' },
       { label: 'Quick View', shortcut: 'Ctrl+Q', action: 'viewQuickview' },
       { label: '', action: '', separator: true },
+      { label: 'Back', shortcut: 'Alt+←', action: 'historyBack' },
+      { label: 'Forward', shortcut: 'Alt+→', action: 'historyForward' },
+      { label: 'Quick Filter', shortcut: 'Ctrl+S', action: 'quickFilter' },
+      { label: 'Swap Panels', shortcut: 'Ctrl+U', action: 'swapPanels' },
+      { label: 'Other Panel = This Folder', shortcut: 'Alt+Z', action: 'matchPanels' },
+      { label: '', action: '', separator: true },
       { label: 'Refresh', shortcut: 'Ctrl+R', action: 'refresh' },
       { label: 'Toggle Hidden Files', shortcut: 'Ctrl+H', action: 'toggleHidden' },
       { label: '', action: '', separator: true },
@@ -82,6 +91,7 @@ const MENUS: MenuDef[] = [
   {
     label: 'Tools',
     items: [
+      { label: 'Command Palette', shortcut: 'Ctrl+Shift+P', action: 'commandPalette' },
       { label: 'Search', shortcut: 'Alt+F7', action: 'search' },
       { label: 'Compare Directories', shortcut: 'Ctrl+Shift+C', action: 'compare' },
       { label: 'Multi-Rename', shortcut: 'Ctrl+M', action: 'multiRename' },
@@ -216,7 +226,14 @@ export function MenuBar({ onAction }: MenuBarProps): React.JSX.Element {
         const owner = openMenu ?? 'version'
         setOpenMenu(null)
         setVersionMenuOpen(false)
-        menuButtonRefs.current[owner]?.focus()
+        if (e.key === 'Escape') {
+          // Esc hands the keyboard back to the file panels; leaving focus on
+          // the menu button made the next arrow key reopen the menu.
+          menuButtonRefs.current[owner]?.blur()
+          if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
+        } else {
+          menuButtonRefs.current[owner]?.focus()
+        }
         return
       }
       if (!dropdownRef.current) return

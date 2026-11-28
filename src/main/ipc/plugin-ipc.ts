@@ -82,8 +82,13 @@ export function registerPluginIPC(): void {
 
   ipcMain.handle(
     IPC_CHANNELS.ENUMERATE_FILES,
-    (_event, pluginId: string, entryIds: string[], destDir: string) =>
-      pluginManager.enumerateFiles(pluginId, entryIds, destDir)
+    (
+      _event,
+      pluginId: string,
+      entryIds: string[],
+      destDir: string,
+      options?: { operation?: 'copy' | 'move'; destinationPluginId?: string }
+    ) => pluginManager.enumerateFiles(pluginId, entryIds, destDir, options)
   )
 
   ipcMain.handle(

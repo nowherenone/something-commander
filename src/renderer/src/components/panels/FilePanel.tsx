@@ -2,12 +2,14 @@ import React, { useCallback, useEffect } from 'react'
 import type { PanelId } from '../../stores/app-store'
 import { useAppStore } from '../../stores/app-store'
 import { usePanelStore, parentOffset } from '../../stores/panel-store'
+import { archiveExitTarget } from '../../utils/archive-path'
 import type { SortConfig, SortField } from '../../utils/sort'
 import { TabBar } from './TabBar'
 import { DriveBookmarkMenu } from './DriveBookmarkMenu'
 import { AddressBar } from './AddressBar'
 import { ColumnHeaders } from './ColumnHeaders'
 import { FileList } from './FileList'
+import { QuickFilterBar } from './QuickFilterBar'
 import { StatusBar } from './StatusBar'
 import { showToast } from '../layout/Toast'
 import { TreeView } from './TreeView'
@@ -129,27 +131,12 @@ export function FilePanel({ panelId }: FilePanelProps): React.JSX.Element {
     if (tab.parentId !== null) {
       navigate(panelId, tab.parentId)
     } else if (tab.pluginId === 'archive') {
-      // Exiting an archive — determine the source plugin
-      const archivePath = tab.locationId?.split('::')[0]
-      if (!archivePath) return
-
-      // Check for remote source prefix (e.g. "smb:user@host/share/file.zip")
-      const REMOTE_PREFIXES = ['smb:', 'sftp:', 's3:', 'archive:']
-      const isRemote = REMOTE_PREFIXES.some((p) => archivePath.startsWith(p))
-      if (isRemote) {
-        const colonIdx = archivePath.indexOf(':')
-        const sourcePlugin = archivePath.slice(0, colonIdx)
-        const sourceEntryId = archivePath.slice(colonIdx + 1)
-        // Navigate to the parent directory in the source plugin
-        const parentPath = sourceEntryId.includes('/')
-          ? sourceEntryId.slice(0, sourceEntryId.lastIndexOf('/'))
-          : null
-        usePanelStore.getState().navigateWithPlugin(panelId, sourcePlugin, parentPath)
-      } else {
-        // Local archive — go back to local-filesystem
-        const parentDir = archivePath.replace(/[\\/][^\\/]+$/, '')
-        usePanelStore.getState().navigateWithPlugin(panelId, 'local-filesystem', parentDir)
-      }
+      // Exiting an archive — back to the folder holding it, on the plugin
+      // that owns it. The shared helper knows every plugin's id grammar
+      // (`split('::')[0]` broke for archives on sftp / s3).
+      const target = tab.locationId ? archiveExitTarget(tab.locationId) : null
+      if (!target) return
+      usePanelStore.getState().navigateWithPlugin(panelId, target.pluginId, target.locationId)
     } else if (tab.pluginId !== 'local-filesystem') {
       navigate(panelId, null)
     } else {
@@ -277,6 +264,7 @@ export function FilePanel({ panelId }: FilePanelProps): React.JSX.Element {
               }}
             />
           )}
+          <QuickFilterBar panelId={panelId} />
           <StatusBar entries={tab.entries} selectedIds={tab.selectedEntryIds} locationId={tab.locationId} pluginId={tab.pluginId} />
         </>
       )}

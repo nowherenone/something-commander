@@ -46,7 +46,10 @@ export function StatusBar({ entries, selectedIds, locationId, pluginId }: Status
       </span>
       {selectedCount > 0 && (
         <span className={styles.statusSelected}>
-          {selectedCount} sel ({formatCompactSize(selectedSize)})
+          {selectedCount} selected
+          {selectedSize > 0 && (
+            <span className={styles.statusSelectedSize}>{formatCompactSize(selectedSize)}</span>
+          )}
         </span>
       )}
       {diskSpace && diskSpace.total > 0 && (

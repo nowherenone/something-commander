@@ -41,6 +41,8 @@ export interface FileOperation {
    * the first non-directory enumerated item is written under this name.
    */
   destinationFileName?: string
+  /** Delete only: bypass the trash even where one exists (Shift+Delete). */
+  permanent?: boolean
   status: 'enumerating' | 'queued' | 'running' | 'done' | 'error' | 'cancelled'
   // File tree (populated after enumeration)
   fileList: FileItem[]
@@ -78,7 +80,7 @@ interface OperationsState {
       | 'destinationDisplay'
       | 'destinationLocationId'
       | 'destinationPluginId'
-    > & { destinationFileName?: string }
+    > & { destinationFileName?: string; permanent?: boolean }
   ) => string
   updateOperation: (id: string, update: Partial<FileOperation>) => void
   removeOperation: (id: string) => void

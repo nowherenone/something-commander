@@ -1,8 +1,8 @@
-import React, { useState, useCallback, useEffect } from 'react'
+import React, { useState, useCallback } from 'react'
 import { formatSize } from '../../utils/format'
 import { useSizeFormat } from '../../stores/settings-store'
-import { useOverlayStore } from '../../stores/overlay-store'
 import { EntryIcon } from '../icons'
+import { Modal } from '../primitives/Modal'
 import styles from '../../styles/dialogs.module.css'
 
 interface SearchResult {
@@ -60,211 +60,117 @@ export function SearchDialog({
     [onNavigateTo, onClose]
   )
 
-  // Register for Escape top priority
-  useEffect(() => {
-    const overlayId = 'search'
-    useOverlayStore.getState().push({ id: overlayId, onEscape: onClose })
-    return () => {
-      const o = useOverlayStore.getState()
-      if (o.isTop(overlayId)) o.pop()
-    }
-  }, [onClose])
+  const onFieldKeyDown = (e: React.KeyboardEvent): void => {
+    if (e.key === 'Enter') handleSearch()
+    if (e.key === 'Escape') onClose()
+  }
+
+  const hasResults = results.length > 0
 
   return (
-    <div className={styles.overlay} onClick={onClose}>
-      <div
-        className={styles.dialog}
-        style={{ width: '70vw', height: '70vh' }}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className={styles.dialogTitle}>Search Files</div>
-        <div style={{ padding: '12px 16px', borderBottom: '1px solid var(--border-color)' }}>
-          <div style={{ display: 'flex', gap: 8, marginBottom: 8, alignItems: 'center' }}>
-            <label style={{ color: 'var(--text-secondary)', fontSize: 12, width: 100 }}>
-              File name:
-            </label>
-            <input
-              autoFocus
-              value={pattern}
-              onChange={(e) => setPattern(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') handleSearch()
-                if (e.key === 'Escape') onClose()
-              }}
-              placeholder="*.txt, report*, etc."
-              style={{
-                flex: 1,
-                padding: '4px 8px',
-                background: 'var(--bg-tertiary)',
-                color: 'var(--text-primary)',
-                border: '1px solid var(--border-color)',
-                borderRadius: 3,
-                fontFamily: 'var(--font-family)',
-                fontSize: 'var(--font-size-small)'
-              }}
-            />
-          </div>
-          <div style={{ display: 'flex', gap: 8, marginBottom: 8, alignItems: 'center' }}>
-            <label style={{ color: 'var(--text-secondary)', fontSize: 12, width: 100 }}>
-              Containing:
-            </label>
-            <input
-              value={contentPattern}
-              onChange={(e) => setContentPattern(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') handleSearch()
-                if (e.key === 'Escape') onClose()
-              }}
-              placeholder="Search within files (optional)"
-              style={{
-                flex: 1,
-                padding: '4px 8px',
-                background: 'var(--bg-tertiary)',
-                color: 'var(--text-primary)',
-                border: '1px solid var(--border-color)',
-                borderRadius: 3,
-                fontFamily: 'var(--font-family)',
-                fontSize: 'var(--font-size-small)'
-              }}
-            />
-          </div>
-          <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-            <span style={{ color: 'var(--text-muted)', fontSize: 11, width: 100 }}>
-              Search in: {searchRoot}
-            </span>
-            <button
-              className={`${styles.btn} ${styles.btnPrimary}`}
-              onClick={handleSearch}
-              disabled={isSearching}
-              style={{ marginLeft: 'auto' }}
-            >
-              {isSearching ? 'Searching...' : 'Search'}
-            </button>
-          </div>
-        </div>
-        <div
-          className={styles.dialogBody}
-          style={{ padding: 0, overflow: 'auto', background: 'var(--bg-primary)' }}
-        >
-          {results.length === 0 && searched && !isSearching ? (
-            <div
-              style={{
-                padding: 16,
-                textAlign: 'center',
-                color: 'var(--text-muted)'
-              }}
-            >
-              No files found.
-            </div>
-          ) : (
-            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
-              <thead>
-                <tr
-                  style={{
-                    background: 'var(--bg-header)',
-                    position: 'sticky',
-                    top: 0
-                  }}
-                >
-                  <th
-                    style={{
-                      textAlign: 'left',
-                      padding: '4px 8px',
-                      color: 'var(--text-secondary)',
-                      fontWeight: 600
-                    }}
-                  >
-                    Name
-                  </th>
-                  <th
-                    style={{
-                      textAlign: 'left',
-                      padding: '4px 8px',
-                      color: 'var(--text-secondary)',
-                      fontWeight: 600
-                    }}
-                  >
-                    Path
-                  </th>
-                  <th
-                    style={{
-                      textAlign: 'right',
-                      padding: '4px 8px',
-                      color: 'var(--text-secondary)',
-                      fontWeight: 600,
-                      width: 80
-                    }}
-                  >
-                    Size
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {results.map((r, i) => (
-                  <tr
-                    key={i}
-                    style={{ cursor: 'pointer' }}
-                    onClick={() => handleGoTo(r)}
-                    onMouseEnter={(e) =>
-                      ((e.currentTarget as HTMLElement).style.background = 'var(--bg-hover)')
-                    }
-                    onMouseLeave={(e) =>
-                      ((e.currentTarget as HTMLElement).style.background = '')
-                    }
-                  >
-                    <td
-                      style={{
-                        padding: '3px 8px',
-                        color: r.isDirectory ? 'var(--accent)' : 'var(--text-primary)',
-                        fontWeight: r.isDirectory ? 600 : 400
-                      }}
-                    >
-                      {r.isDirectory ? <EntryIcon hint="folder" /> : <EntryIcon hint="file" />}{' '}
-                      {r.name}
-                    </td>
-                    <td
-                      style={{
-                        padding: '3px 8px',
-                        color: 'var(--text-muted)',
-                        fontSize: 11,
-                        maxWidth: 400,
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                        whiteSpace: 'nowrap'
-                      }}
-                    >
-                      {r.path}
-                    </td>
-                    <td
-                      style={{
-                        padding: '3px 8px',
-                        textAlign: 'right',
-                        fontFamily: 'var(--font-mono)',
-                        color: 'var(--text-secondary)'
-                      }}
-                    >
-                      {r.isDirectory ? '' : formatSize(r.size, sizeFormat)}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-          {isSearching && (
-            <div style={{ padding: 16, textAlign: 'center', color: 'var(--text-muted)' }}>
-              Searching...
-            </div>
-          )}
-        </div>
-        <div className={styles.dialogFooter}>
-          <span style={{ color: 'var(--text-muted)', fontSize: 11, flex: 1 }}>
-            {results.length} result{results.length !== 1 ? 's' : ''} | Click to navigate
+    <Modal
+      id="search"
+      title="Search Files"
+      onClose={onClose}
+      dialogStyle={{ width: '70vw', height: '70vh' }}
+      bodyStyle={{ display: 'flex', flexDirection: 'column', padding: 0, overflow: 'hidden' }}
+      footer={
+        <>
+          <span className={styles.footerNote}>
+            {isSearching
+              ? 'Searching…'
+              : searched
+                ? `${results.length} result${results.length !== 1 ? 's' : ''}${
+                    hasResults ? ' · click a row to go to its folder' : ''
+                  }`
+                : ''}
           </span>
           <button className={`${styles.btn} ${styles.btnSecondary}`} onClick={onClose}>
             Close
           </button>
+        </>
+      }
+    >
+      <div className={styles.formToolbar}>
+        <label className={styles.formRow}>
+          <span className={styles.formLabel}>File name</span>
+          <input
+            autoFocus
+            className={styles.formInput}
+            value={pattern}
+            onChange={(e) => setPattern(e.target.value)}
+            onKeyDown={onFieldKeyDown}
+            placeholder="*.txt, report*, etc."
+            spellCheck={false}
+          />
+        </label>
+        <label className={styles.formRow}>
+          <span className={styles.formLabel}>Containing</span>
+          <input
+            className={styles.formInput}
+            value={contentPattern}
+            onChange={(e) => setContentPattern(e.target.value)}
+            onKeyDown={onFieldKeyDown}
+            placeholder="Search within files (optional)"
+            spellCheck={false}
+          />
+        </label>
+        <div className={styles.formRow}>
+          <span className={styles.formLabel}>Search in</span>
+          <div className={styles.searchScope} title={searchRoot}>
+            {/* rtl + bdi: one line, truncated from the left, path kept in order */}
+            <span className={styles.searchScopePath}>
+              <bdi>{searchRoot}</bdi>
+            </span>
+          </div>
+          <button
+            className={`${styles.btn} ${styles.btnPrimary}`}
+            onClick={handleSearch}
+            disabled={isSearching}
+          >
+            {isSearching ? 'Searching…' : 'Search'}
+          </button>
         </div>
       </div>
-    </div>
+      <div className={styles.searchResults}>
+        {isSearching ? (
+          <div className={styles.searchEmpty}>Searching…</div>
+        ) : !searched ? (
+          <div className={styles.searchEmpty}>Enter a name pattern and press Enter.</div>
+        ) : !hasResults ? (
+          <div className={styles.searchEmpty}>No files found.</div>
+        ) : (
+          <table className={styles.dataTable}>
+            <thead>
+              <tr>
+                <th>Name</th>
+                <th>Path</th>
+                <th className={styles.searchSize}>Size</th>
+              </tr>
+            </thead>
+            <tbody>
+              {results.map((r, i) => (
+                <tr key={i} className={styles.searchRow} onClick={() => handleGoTo(r)}>
+                  <td>
+                    <span
+                      className={`${styles.searchName} ${r.isDirectory ? styles.searchNameDir : ''}`}
+                    >
+                      <EntryIcon hint={r.isDirectory ? 'folder' : 'file'} />
+                      {r.name}
+                    </span>
+                  </td>
+                  <td className={styles.searchPath} title={r.path}>
+                    {r.path}
+                  </td>
+                  <td className={styles.searchSize}>
+                    {r.isDirectory ? '' : formatSize(r.size, sizeFormat)}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
+    </Modal>
   )
 }

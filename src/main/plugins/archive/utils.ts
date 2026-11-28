@@ -2,6 +2,12 @@ import * as path from 'path'
 import * as fs from 'fs/promises'
 import type { Entry, ReadDirectoryResult } from '@shared/types'
 import type { ArchiveEntry } from './driver'
+import {
+  isRemoteArchiveRef,
+  joinDestIdOrEmpty,
+  parseRemoteArchiveRef,
+  splitArchiveId
+} from '@shared/location-id'
 
 // ─── Extension detection ───────────────────────────────────────────────────────
 
@@ -31,15 +37,12 @@ export function getArchiveExtension(filePath: string): string {
 
 // ─── Location parsing ──────────────────────────────────────────────────────────
 
-/** Known plugin prefixes for remote archive sources. */
-const PLUGIN_PREFIXES = ['smb:', 'sftp:', 's3:', 'archive:']
-
 /**
  * Check if an archive path references a remote source plugin.
  * e.g. "smb:connId::remote/path/file.zip" → true
  */
 export function isRemoteArchivePath(archivePath: string): boolean {
-  return PLUGIN_PREFIXES.some((p) => archivePath.startsWith(p))
+  return isRemoteArchiveRef(archivePath)
 }
 
 /**
@@ -47,43 +50,18 @@ export function isRemoteArchivePath(archivePath: string): boolean {
  * e.g. "smb:connId::remote/path/file.zip" → { pluginId: "smb", entryId: "connId::remote/path/file.zip" }
  */
 export function parseRemoteRef(archivePath: string): { pluginId: string; entryId: string } {
-  const colonIdx = archivePath.indexOf(':')
-  const pluginId = archivePath.slice(0, colonIdx)
-  const entryId = archivePath.slice(colonIdx + 1)
-  return { pluginId, entryId }
+  return parseRemoteArchiveRef(archivePath)
 }
 
 /**
  * Split a locationId of the form "archivePath::internalPath" into its parts.
- * For remote archives like "smb:connId::remote/file.zip::src/main/",
- * splits at the LAST "::" that follows an archive extension.
+ * Remote ("sftp:conn::/dir/file.zip::src/") and nested
+ * ("archive:/t/a.zip::in/b.zip::src/") refs split at the `::` that closes the
+ * archive file name — see splitArchiveId in @shared/location-id.
  */
 export function parseLocation(locationId: string): [string, string] {
-  // Find the archive extension boundary — the :: after the archive filename
-  // For "smb:connId::path/file.zip::internal" we need to split at the :: after .zip
-  // Strategy: find the last :: that is preceded by an archive extension
-  const parts = locationId.split('::')
-  if (parts.length <= 1) return [locationId, '']
-  if (parts.length === 2) return [parts[0], parts[1]]
-
-  // Multiple :: segments — find the split point
-  // Build up the archive path by joining segments until we find one ending with an archive extension
-  for (let i = 0; i < parts.length - 1; i++) {
-    const candidate = parts.slice(0, i + 1).join('::')
-    const ext = getArchiveExtension(candidate)
-    if (ext && ARCHIVE_EXTENSIONS.has(ext)) {
-      return [candidate, parts.slice(i + 1).join('::')]
-    }
-  }
-
-  // Fallback: split at first ::
-  return [parts[0], parts.slice(1).join('::')]
+  return splitArchiveId(locationId)
 }
-
-/** Set of known archive extensions for location parsing. */
-const ARCHIVE_EXTENSIONS = new Set([
-  '.zip', '.jar', '.tar', '.tar.gz', '.tgz', '.tar.bz2', '.tbz2', '.tar.xz', '.txz', '.7z'
-])
 
 // ─── Internal path helpers ─────────────────────────────────────────────────────
 
@@ -128,11 +106,7 @@ export function archiveDirname(internalPath: string): string {
  * with a relative path, using forward slashes for archive paths.
  */
 export function joinDestPath(destDir: string, relativePath: string): string {
-  if (destDir.includes('::')) {
-    const base = destDir.endsWith('/') || destDir.endsWith('::') ? destDir : destDir + '/'
-    return base + relativePath
-  }
-  return path.join(destDir, relativePath)
+  return joinDestIdOrEmpty(destDir, relativePath)
 }
 
 // ─── Directory listing ─────────────────────────────────────────────────────────

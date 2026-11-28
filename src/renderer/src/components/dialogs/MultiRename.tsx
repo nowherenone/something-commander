@@ -116,7 +116,7 @@ export function MultiRename({
   }, [previews, pluginId, onDone])
 
   return (
-    <div className={styles.overlay} onClick={onClose}>
+    <div role="dialog" aria-modal="true" className={styles.overlay} onClick={onClose}>
       <div
         className={styles.dialog}
         style={{ width: '75vw', height: '75vh' }}

@@ -85,15 +85,30 @@ app.whenReady().then(async () => {
   // Remove default Electron menu to prevent Alt+key conflicts
   Menu.setApplicationMenu(null)
 
+  // electron-toolkit's watchWindowShortcuts swallows Ctrl+R in packaged builds
+  // (to block page reloads) — but Ctrl+R is "reread folder" here, and with no
+  // application menu there is no reload accelerator to block. Only wire it up
+  // in development, where its F12 devtools toggle is useful.
   app.on('browser-window-created', (_, window) => {
-    optimizer.watchWindowShortcuts(window)
+    if (is.dev) optimizer.watchWindowShortcuts(window)
+  })
+
+  // The app is a single page: nothing should ever navigate a window away
+  // (a file dropped outside a drop target would otherwise replace the UI
+  // with that file). Dev-server reloads of the same origin stay allowed.
+  app.on('web-contents-created', (_, contents) => {
+    contents.on('will-navigate', (event, url) => {
+      const devUrl = is.dev ? process.env['ELECTRON_RENDERER_URL'] : undefined
+      if (devUrl && url.startsWith(devUrl)) return
+      event.preventDefault()
+    })
   })
 
   // Register plugins and IPC before creating the window so everything
   // is ready when the renderer starts making IPC calls.
   // The archive plugin needs to reach other plugins for remote archives, so it
   // takes the plugin manager as a host via DI.
-  pluginManager.register(new LocalFilesystemPlugin())
+  pluginManager.register(new LocalFilesystemPlugin({ trashItem: (p) => shell.trashItem(p) }))
   pluginManager.register(new ArchivePlugin(pluginManager))
   pluginManager.register(new SftpPlugin())
   pluginManager.register(new S3Plugin())

@@ -5,6 +5,8 @@ import { useKeybindingsStore } from '../stores/keybindings-store'
 import { useOverlayStore } from '../stores/overlay-store'
 import { useSettingsStore } from '../stores/settings-store'
 import { dispatchCommand } from '../commands/registry'
+import { insertIntoCommandLine, typeIntoCommandLine } from '../stores/command-line-store'
+import { openQuickFilter } from '../commands/panel-commands'
 
 /**
  * Rows jumped by PageUp/PageDown (F-25): one screen of the active file list,
@@ -16,6 +18,40 @@ function pageStep(): number {
   const rowHeight = useSettingsStore.getState().rowHeight || 24
   const visible = list ? Math.floor(list.clientHeight / rowHeight) : 0
   return visible > 1 ? visible - 1 : 20
+}
+
+/** A modal dialog (or any overlay except the command output) is open. */
+export function isModalOpen(): boolean {
+  return (
+    !!document.querySelector('[aria-modal="true"]') ||
+    useOverlayStore.getState().overlays.some((o) => o.id !== 'command-output')
+  )
+}
+
+/** Ctrl chords that edit text, or that the command line handles itself. */
+const INPUT_CTRL_KEYS = new Set([
+  'a', 'c', 'v', 'x', 'z', 'y',
+  'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown',
+  'Backspace', 'Delete', 'Home', 'End', 'Enter'
+])
+
+/**
+ * Whether a key pressed inside the command line / quick filter should still
+ * reach the panels: function keys, paging, Insert, and shortcut chords that
+ * mean nothing to a text field.
+ */
+export function passesToPanel(e: KeyboardEvent): boolean {
+  if (/^F\d{1,2}$/.test(e.key) || e.key === 'PageUp' || e.key === 'PageDown' || e.key === 'Insert') {
+    return true
+  }
+  if (e.getModifierState?.('AltGraph')) return false // AltGr types characters
+  const key = e.key.length === 1 ? e.key.toLowerCase() : e.key
+  if (e.altKey && !e.ctrlKey) return key !== 'Enter'
+  if (!e.ctrlKey) return false
+  if (e.altKey) return false // Ctrl+Alt+letter: quick search, not from a text field
+  // Ctrl+P / Ctrl+E belong to the command line unless Shift makes them a shortcut.
+  if (!e.shiftKey && (key === 'p' || key === 'e')) return false
+  return !INPUT_CTRL_KEYS.has(key)
 }
 
 export interface KeyboardNavActions {
@@ -59,12 +95,28 @@ export function useKeyboard(actions: KeyboardNavActions = {}): void {
         document.activeElement instanceof HTMLInputElement ||
         document.activeElement instanceof HTMLTextAreaElement
       ) {
-        if (e.key === 'Escape') {
-          ;(document.activeElement as HTMLElement).blur()
-          e.preventDefault()
+        // The command line is the exception: like Total Commander's, it never
+        // takes the function keys or paging away from the panels — F5 still
+        // copies with a half-typed command sitting there.
+        // The quick filter gets the same treatment, and so do shortcut chords
+        // (Alt+Left, Ctrl+U, Ctrl+Tab…): one stray letter in the command
+        // line must not switch the keyboard off.
+        const el = document.activeElement
+        const panelInput =
+          el.dataset.commandLine !== undefined || el.dataset.quickFilter !== undefined
+        if (!(panelInput && passesToPanel(e))) {
+          if (e.key === 'Escape') {
+            ;(document.activeElement as HTMLElement).blur()
+            e.preventDefault()
+          }
+          return
         }
-        return
       }
+
+      // A dialog owns the keyboard while it is open: nothing below may move
+      // the hidden cursor, navigate, or start a file operation behind it.
+      // Escape still runs, so the overlay stack can close the dialog.
+      if (e.key !== 'Escape' && isModalOpen()) return
 
       // Focused chrome keeps native behavior: Tab walks focus, Enter/Space
       // activate buttons (menus, fn-key bar, tabs), and keys inside an open
@@ -106,16 +158,21 @@ export function useKeyboard(actions: KeyboardNavActions = {}): void {
             overlays.dismissTop()
             return
           }
-          // Try keybinding (e.g. 'cancel' command)
-          const cancelAction = useKeybindingsStore.getState().matchAction(e)
-          if (cancelAction && dispatchCommand(cancelAction)) {
+          // A quick filter on the active panel goes next.
+          if (tab.filter) {
+            store.setFilter(activePanel, '')
             return
           }
-          // Fallback: cancel any running folder size calculations
+          // Then the keybinding (e.g. 'cancel' command) — and always stop any
+          // running folder size calculations (this used to be unreachable,
+          // because 'cancel' is always registered).
+          const cancelAction = useKeybindingsStore.getState().matchAction(e)
+          if (cancelAction) dispatchCommand(cancelAction)
           store.cancelFolderCalculations(activePanel)
           return
 
         case 'Tab':
+          if (e.ctrlKey) break // Ctrl+Tab / Ctrl+Shift+Tab cycle tabs (keybinding)
           e.preventDefault()
           useAppStore.getState().toggleActivePanel()
           return
@@ -158,18 +215,26 @@ export function useKeyboard(actions: KeyboardNavActions = {}): void {
 
         case 'PageUp':
           e.preventDefault()
+          if (e.ctrlKey) {
+            actions.onGoUp?.() // Ctrl+PgUp: parent directory
+            return
+          }
           store.setCursor(activePanel, Math.max(0, tab.cursorIndex - pageStep()))
           return
 
         case 'PageDown':
-          e.preventDefault()
-          store.setCursor(activePanel, tab.cursorIndex + pageStep())
-          return
-
+          if (!e.ctrlKey) {
+            e.preventDefault()
+            store.setCursor(activePanel, tab.cursorIndex + pageStep())
+            return
+          }
+        // Ctrl+PgDn opens the entry under the cursor, exactly like Enter.
+        // falls through
         case 'Enter': {
           e.preventDefault()
-          if (e.ctrlKey) {
-            dispatchCommand('rename')
+          if (e.ctrlKey && e.key === 'Enter') {
+            // Ctrl+Enter / Ctrl+Shift+Enter: file name / full path → command line.
+            insertIntoCommandLine(e.shiftKey ? 'path' : 'name')
             return
           }
           const offset = parentOffset(tab)
@@ -234,6 +299,29 @@ export function useKeyboard(actions: KeyboardNavActions = {}): void {
       const action = useKeybindingsStore.getState().matchAction(e)
       if (action && dispatchCommand(action)) {
         e.preventDefault()
+        return
+      }
+
+      // Nothing claimed the key. With no dialog in the way, the command line
+      // takes it: Ctrl+P inserts the panel's path, and any printable key
+      // starts a command right from the file list.
+      if (inMenu) return
+      if (e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey && e.key.toLowerCase() === 'p') {
+        e.preventDefault()
+        insertIntoCommandLine('dir')
+        return
+      }
+      const altGr = e.getModifierState?.('AltGraph') === true
+      // Ctrl+Alt+letter: quick search — open the filter starting with it.
+      if (e.ctrlKey && e.altKey && !altGr && !e.metaKey && /^[\p{L}\p{N}]$/u.test(e.key)) {
+        e.preventDefault()
+        openQuickFilter(e.key)
+        return
+      }
+      const plain = (!e.ctrlKey && !e.altKey) || altGr
+      if (e.key.length === 1 && plain && !e.metaKey && !e.isComposing) {
+        e.preventDefault()
+        typeIntoCommandLine(e.key)
       }
     }
 

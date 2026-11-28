@@ -29,7 +29,7 @@
 }
 
 .dirIcon {
-  font-size: 28px;
+  font-size: var(--font-size-hero);
   opacity: 0.85;
 }
 

@@ -20,7 +20,9 @@ export function registerCommand(actionId: string, handler: CommandHandler): () =
 
 export function registerCommands(map: Record<string, CommandHandler>): () => void {
   const disposers = Object.entries(map).map(([id, h]) => registerCommand(id, h))
-  return () => { for (const d of disposers) d() }
+  return () => {
+    for (const d of disposers) d()
+  }
 }
 
 export function dispatchCommand(actionId: string): boolean {

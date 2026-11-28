@@ -49,6 +49,14 @@ export function AddressBar({
     inputRef.current?.select()
   }, [isEditing])
 
+  // A long path overflows on the left, not the right: the folder you are in
+  // is the part that must stay visible.
+  const crumbsRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const el = crumbsRef.current
+    if (el) el.scrollLeft = el.scrollWidth
+  }, [location, isEditing])
+
   const commitEdit = useCallback(() => {
     setIsEditing(false)
     if (editValue.trim() && editValue !== location) {
@@ -76,14 +84,19 @@ export function AddressBar({
   }
 
   return (
-    <div className={styles.addressBar} onDoubleClick={startEdit}>
+    <div ref={crumbsRef} className={styles.addressBar} onDoubleClick={startEdit}>
       {segments.map((seg, i) => (
         <React.Fragment key={`${seg.locationId ?? 'root'}-${i}`}>
           {i > 0 && segments[i - 1].label !== '/' && (
             <span className={styles.addressSep}>{separator}</span>
           )}
           <span
-            className={styles.addressSegment}
+            className={
+              i === segments.length - 1
+                ? `${styles.addressSegment} ${styles.addressSegmentCurrent}`
+                : styles.addressSegment
+            }
+            aria-current={i === segments.length - 1 ? 'location' : undefined}
             onClick={() => onSegmentClick(seg.locationId)}
           >
             {seg.label}

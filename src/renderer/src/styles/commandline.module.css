@@ -7,6 +7,9 @@
   padding: 0 var(--chrome-padding-x);
   gap: var(--space-4);
   flex-shrink: 0;
+  /* Anchors the output drawer, which docks to the top edge of this bar —
+     wherever the bar happens to sit (fn-key bar shown or not). */
+  position: relative;
 }
 
 .prompt {
@@ -32,64 +35,133 @@
   font-size: var(--font-size-small);
   outline: none;
   padding: 0 var(--space-4);
+  min-width: 0;
   transition: border-color var(--dur-fast) ease, box-shadow var(--dur-fast) ease;
 }
 
 .input:focus {
   border-color: var(--border-focus);
-  box-shadow: 0 0 0 2px var(--accent-soft);
+  box-shadow: var(--focus-ring);
 }
 
 .input::placeholder {
   color: var(--text-muted);
 }
 
-.outputOverlay {
-  position: fixed;
-  bottom: calc(var(--fnbar-height) + var(--commandline-height) + var(--space-4));
-  left: var(--space-6);
-  right: var(--space-6);
-  max-height: 300px;
+/* ── Output drawer: docked above the command line ── */
+.outputDrawer {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 100%;
+  display: flex;
+  flex-direction: column;
+  max-height: min(42vh, 340px);
   background: var(--bg-secondary);
-  border: var(--border-width) solid var(--border-color);
-  border-radius: var(--radius-md);
-  overflow: auto;
+  border-top: var(--border-width) solid var(--border-color);
+  box-shadow: var(--shadow-float);
   z-index: var(--z-commandline);
-  padding: var(--space-5);
-  box-shadow: var(--shadow-dropdown);
+  animation: drawerIn var(--dur-modal) ease-out;
 }
 
-.output {
-  font-family: var(--font-mono);
-  font-size: var(--font-size-small);
-  color: var(--text-secondary);
-  white-space: pre-wrap;
-  word-break: break-all;
-  line-height: 1.45;
+@keyframes drawerIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 
-.outputError {
-  color: var(--danger);
+.outputHeader {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  flex-shrink: 0;
+  height: var(--control-height-lg);
+  padding: 0 var(--space-3) 0 var(--chrome-padding-x);
+  background: var(--bg-header);
+  border-bottom: var(--border-width) solid var(--border-subtle);
+}
+
+.outputTitle {
+  font-family: var(--font-ui);
+  font-size: var(--font-size-tiny);
+  font-weight: var(--font-weight-semibold);
+  letter-spacing: var(--tracking-caps);
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.outputStatus {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-3);
+  height: 18px;
+  padding: 0 var(--space-4);
+  border-radius: var(--radius-pill);
+  background: var(--danger-tint);
+  color: var(--text-error);
+  font-family: var(--font-ui);
+  font-size: var(--font-size-tiny);
+  font-weight: var(--font-weight-medium);
+}
+
+.outputStatus::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--danger);
+}
+
+.outputHint {
+  margin-left: auto;
+  font-family: var(--font-ui);
+  font-size: var(--font-size-tiny);
+  color: var(--text-muted);
 }
 
 .closeOutput {
-  position: absolute;
-  top: var(--space-3);
-  right: var(--space-4);
-  width: 24px;
-  height: var(--control-height);
+  width: var(--control-height);
+  height: var(--control-height-sm);
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  flex-shrink: 0;
   background: transparent;
   border: none;
   border-radius: var(--radius-xs);
   color: var(--text-muted);
   cursor: pointer;
-  font-size: var(--font-size-title);
+  transition: background var(--dur-fast) ease, color var(--dur-fast) ease;
 }
 
 .closeOutput:hover {
   color: var(--text-primary);
   background: var(--bg-hover);
+}
+
+.output {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: var(--space-4) var(--chrome-padding-x) var(--space-5);
+  background: var(--bg-primary);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-small);
+  color: var(--text-secondary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+  user-select: text;
+  cursor: text;
+}
+
+/* Failed command: a danger rule down the edge; the text itself stays legible */
+.outputError {
+  color: var(--text-primary);
+  box-shadow: inset 2px 0 0 0 var(--danger);
 }

@@ -446,7 +446,7 @@ export function OperationDialog(): React.JSX.Element | null {
   const queueCount = operations.filter((op) => op.status === 'queued').length
 
   return (
-    <div className={styles.overlay} data-testid="op-overlay">
+    <div role="dialog" aria-modal="true" className={styles.overlay} data-testid="op-overlay">
       <div className={styles.dialogContainer}>
         <OperationView op={current} />
         {queueCount > 0 && (

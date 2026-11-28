@@ -3,13 +3,16 @@ import { useAppStore } from '../../stores/app-store'
 
 export function Splitter(): React.JSX.Element {
   const setSplitRatio = useAppStore((s) => s.setSplitRatio)
+  const splitRatio = useAppStore((s) => s.splitRatio)
   const isDragging = useRef(false)
 
   const onMouseDown = useCallback(
     (e: React.MouseEvent) => {
       e.preventDefault()
       isDragging.current = true
-      const container = (e.target as HTMLElement).parentElement!
+      const handle = e.currentTarget as HTMLElement
+      const container = handle.parentElement!
+      handle.dataset.dragging = 'true'
 
       const onMouseMove = (e: MouseEvent): void => {
         if (!isDragging.current) return
@@ -20,6 +23,7 @@ export function Splitter(): React.JSX.Element {
 
       const onMouseUp = (): void => {
         isDragging.current = false
+        delete handle.dataset.dragging
         document.removeEventListener('mousemove', onMouseMove)
         document.removeEventListener('mouseup', onMouseUp)
         document.body.style.cursor = ''
@@ -36,20 +40,16 @@ export function Splitter(): React.JSX.Element {
 
   return (
     <div
+      className="splitter"
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="Resize panels"
+      aria-valuemin={15}
+      aria-valuemax={85}
+      aria-valuenow={Math.round(splitRatio * 100)}
+      title="Drag to resize · double-click to reset"
       onMouseDown={onMouseDown}
-      style={{
-        width: 'var(--splitter-width)',
-        cursor: 'col-resize',
-        background: 'var(--border-subtle)',
-        flexShrink: 0,
-        transition: 'background 0.15s ease',
-      }}
-      onMouseEnter={(e) => {
-        ;(e.currentTarget as HTMLElement).style.background = 'var(--accent)'
-      }}
-      onMouseLeave={(e) => {
-        ;(e.currentTarget as HTMLElement).style.background = 'var(--border-subtle)'
-      }}
+      onDoubleClick={() => setSplitRatio(0.5)}
     />
   )
 }

@@ -23,7 +23,7 @@ const pluginsAPI = {
   statEntry: (
     pluginId: string,
     entryId: string
-  ): Promise<{ size: number; modifiedAt: number; isDirectory?: boolean } | null> =>
+  ): Promise<{ size: number; modifiedAt: number; isDirectory?: boolean; fileId?: string } | null> =>
     ipcRenderer.invoke(IPC_CHANNELS.PLUGIN_STAT, pluginId, entryId),
 
   getSize: (pluginId: string, entryId: string): Promise<number> =>
@@ -257,9 +257,10 @@ const utilAPI = {
   enumerateFiles: (
     pluginId: string,
     entryIds: string[],
-    destDir: string
-  ): Promise<Array<{ sourcePath: string; destPath: string; size: number; isDirectory: boolean; relativePath: string }>> =>
-    ipcRenderer.invoke(IPC_CHANNELS.ENUMERATE_FILES, pluginId, entryIds, destDir),
+    destDir: string,
+    options?: { operation?: 'copy' | 'move'; destinationPluginId?: string }
+  ): Promise<Array<{ sourcePath: string; destPath: string; size: number; isDirectory: boolean; relativePath: string; isSymlink?: boolean }>> =>
+    ipcRenderer.invoke(IPC_CHANNELS.ENUMERATE_FILES, pluginId, entryIds, destDir, options),
 
   startNativeDrag: (filePaths: string[]): void =>
     ipcRenderer.send(IPC_CHANNELS.NATIVE_DRAG_START, filePaths),

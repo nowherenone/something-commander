@@ -36,13 +36,48 @@ textarea {
   letter-spacing: inherit;
 }
 
-/* Keyboard focus ring — only for keyboard navigation (:focus-visible), so
-   mouse clicks don't paint rings. Buttons across the app (menus, fn-key bar,
-   tabs) had no focus treatment at all, locking keyboard users out of chrome. */
-button:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -1px;
-  border-radius: var(--radius-sm);
+/* Keyboard focus — one treatment for every control: accent edge + soft halo
+   (--focus-ring). :focus-visible keeps mouse clicks on buttons ring-free while
+   text fields always show it. Element+pseudo specificity outranks a module's
+   single-class `outline: none`, so dialogs can't drift to a different ring. */
+button:focus-visible,
+[role='button']:focus-visible,
+a:focus-visible {
+  outline: none;
+  box-shadow:
+    inset 0 0 0 1px var(--border-focus),
+    var(--focus-ring);
+}
+
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: none;
+  border-color: var(--border-focus);
+  box-shadow: var(--focus-ring);
+}
+
+/* Native widgets with no border box of their own get an offset outline. */
+input[type='checkbox']:focus-visible,
+input[type='radio']:focus-visible,
+input[type='range']:focus-visible,
+input[type='color']:focus-visible {
+  box-shadow: none;
+  outline: 2px solid var(--border-focus);
+  outline-offset: 2px;
+}
+
+/* Motion is decoration here; honour the OS setting everywhere at once. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: var(--dur-none) !important;
+    animation-delay: 0s !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: var(--dur-none) !important;
+    scroll-behavior: auto !important;
+  }
 }
 
 /* App shell */
@@ -70,10 +105,47 @@ button:focus-visible {
   min-width: 0;
 }
 
+/* Panel splitter — a hairline with a wider invisible grab area */
+.splitter {
+  position: relative;
+  flex: 0 0 var(--splitter-width);
+  background: var(--border-color);
+  cursor: col-resize;
+  z-index: var(--z-content);
+  transition: background var(--dur-med) ease;
+}
+
+.splitter::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: calc((var(--splitter-width) - var(--splitter-hit)) / 2);
+  width: var(--splitter-hit);
+}
+
+.splitter::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -1px;
+  width: calc(var(--splitter-width) + 2px);
+  background: var(--accent);
+  opacity: 0;
+  transition: opacity var(--dur-med) ease;
+  pointer-events: none;
+}
+
+.splitter:hover::after,
+.splitter[data-dragging='true']::after {
+  opacity: 1;
+}
+
 /* Scrollbars — thin, mac-like */
 ::-webkit-scrollbar {
-  width: 9px;
-  height: 9px;
+  width: var(--scrollbar-size);
+  height: var(--scrollbar-size);
 }
 
 ::-webkit-scrollbar-track {

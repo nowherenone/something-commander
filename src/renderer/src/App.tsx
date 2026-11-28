@@ -29,8 +29,12 @@ import { useSettingsStore, loadSettings } from './stores/settings-store'
 import { loadBookmarks } from './stores/bookmarks-store'
 import { initLayoutPersistence, restoreLayoutChrome } from './stores/layout-persistence'
 import { registerCommands, dispatchCommand } from './commands/registry'
-import { parseArchivePath } from './utils/archive-path'
-import { splitPathTail } from './utils/entry-helpers'
+import { archiveExitTarget } from './utils/archive-path'
+import { joinLocation } from '@shared/location-id'
+import { panelCommands } from './commands/panel-commands'
+import { CommandPalette } from './components/dialogs/CommandPalette'
+import { supportsTrash } from './utils/trash'
+import { useCommandLineStore } from './stores/command-line-store'
 import type { Entry } from '@shared/types'
 
 /** Prevents double startup update checks (React Strict Mode remounts). */
@@ -38,6 +42,8 @@ let startupUpdateCheckStarted = false
 
 function App(): React.JSX.Element {
   const [mkdirDialog, setMkdirDialog] = useState(false)
+  const [newFileDialog, setNewFileDialog] = useState(false)
+  const [paletteOpen, setPaletteOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [searchOpen, setSearchOpen] = useState(false)
   const [multiRenameEntries, setMultiRenameEntries] = useState<Entry[] | null>(null)
@@ -48,7 +54,7 @@ function App(): React.JSX.Element {
   const [aboutOpen, setAboutOpen] = useState(false)
   const [selectGroupMode, setSelectGroupMode] = useState<'select' | 'unselect' | null>(null)
 
-  const { handleCopy, handleMove, handleDelete, handlePack, handleUnpack, pendingOp, confirmOperation, cancelOperation } = useFileOperations()
+  const { handleCopy, handleMove, handleCopyInPlace, handleDelete, handleDeletePermanent, handlePack, handleUnpack, pendingOp, confirmOperation, cancelOperation } = useFileOperations()
 
   // Load persisted user data from disk on first mount
   useEffect(() => {
@@ -143,6 +149,43 @@ function App(): React.JSX.Element {
     })
     setMkdirDialog(false)
     state.refresh(activePanel)
+  }, [])
+
+  // Shift+F4 — create an empty file (or open an existing one) in the editor.
+  const handleNewFileSubmit = useCallback(async (name: string) => {
+    const activePanel = useAppStore.getState().activePanel
+    const state = usePanelStore.getState()
+    const tab = state.getActiveTab(activePanel)
+    setNewFileDialog(false)
+    if (!tab.locationId) return
+    // Plugin-aware join: a generic path join mis-builds S3/SFTP ids.
+    const id = joinLocation(tab.pluginId, tab.locationId, name)
+    try {
+      // Never truncate: an existing file is simply opened.
+      if (!(await window.api.plugins.exists(tab.pluginId, id))) {
+        const res = await window.api.util.saveEntryContent(tab.pluginId, id, '')
+        if (!res.success) {
+          showToast(`Could not create ${name}: ${res.error || 'unknown error'}`, { variant: 'error' })
+          return
+        }
+        await state.refresh(activePanel)
+        const fresh = usePanelStore.getState().getActiveTab(activePanel)
+        const idx = fresh.entries.findIndex((e) => e.name === name)
+        if (idx >= 0) usePanelStore.getState().setCursor(activePanel, idx + parentOffset(fresh))
+      }
+      window.api.util.openEditorWindow(tab.pluginId, id, name)
+    } catch (err) {
+      showToast(`Could not create ${name}: ${String(err)}`, { variant: 'error' })
+    }
+  }, [])
+
+  const handleNewFile = useCallback(() => {
+    const tab = usePanelStore.getState().getActiveTab(useAppStore.getState().activePanel)
+    if (!tab.locationId) {
+      showToast('Open a folder first')
+      return
+    }
+    setNewFileDialog(true)
   }, [])
 
   const getCursorEntry = useCallback(() => {
@@ -243,22 +286,10 @@ function App(): React.JSX.Element {
     if (tab.parentId !== null) {
       usePanelStore.getState().navigate(activePanel, tab.parentId)
     } else if (tab.pluginId === 'archive') {
-      const archivePath = tab.locationId ? parseArchivePath(tab.locationId).archive : ''
-      if (!archivePath) return
-      const REMOTE_PREFIXES = ['smb:', 'sftp:', 's3:', 'archive:']
-      const isRemote = REMOTE_PREFIXES.some((p) => archivePath.startsWith(p))
-      if (isRemote) {
-        const colonIdx = archivePath.indexOf(':')
-        const sourcePlugin = archivePath.slice(0, colonIdx)
-        const sourceEntryId = archivePath.slice(colonIdx + 1)
-        const parentPath = sourceEntryId.includes('/')
-          ? sourceEntryId.slice(0, sourceEntryId.lastIndexOf('/'))
-          : null
-        usePanelStore.getState().navigateWithPlugin(activePanel, sourcePlugin, parentPath)
-      } else {
-        const { parent } = splitPathTail(archivePath)
-        usePanelStore.getState().navigateWithPlugin(activePanel, 'local-filesystem', parent)
-      }
+      // Shared with FilePanel: knows every plugin's id grammar and nesting.
+      const target = tab.locationId ? archiveExitTarget(tab.locationId) : null
+      if (!target) return
+      usePanelStore.getState().navigateWithPlugin(activePanel, target.pluginId, target.locationId)
     } else {
       usePanelStore.getState().navigate(activePanel, null)
     }
@@ -271,6 +302,7 @@ function App(): React.JSX.Element {
 
   const bottomBar = useSettingsStore((s) => s.bottomBar)
   const showCommandLine = useSettingsStore((s) => s.showCommandLine)
+  const commandLineSummoned = useCommandLineStore((s) => s.summoned || s.output !== null)
 
   const handleCheckForUpdates = useCallback(async () => {
     const api = (window as any).api
@@ -350,6 +382,25 @@ function App(): React.JSX.Element {
       unpack: handleUnpack,
       mkdir: handleF7,
       delete: handleDelete,
+      deletePermanent: handleDeletePermanent,
+      copyInPlace: handleCopyInPlace,
+      newFile: handleNewFile,
+      commandPalette: () => setPaletteOpen(true),
+      // Total Commander navigation (commands/panel-commands.ts).
+      historyBack: panelCommands.historyBack,
+      historyForward: panelCommands.historyForward,
+      swapPanels: panelCommands.swapPanels,
+      matchPanels: panelCommands.matchPanels,
+      openInLeft: panelCommands.openInLeft,
+      openInRight: panelCommands.openInRight,
+      goRoot: panelCommands.goRoot,
+      nextTab: panelCommands.nextTab,
+      prevTab: panelCommands.prevTab,
+      sortByName: panelCommands.sortByName,
+      sortByExt: panelCommands.sortByExt,
+      sortByDate: panelCommands.sortByDate,
+      sortBySize: panelCommands.sortBySize,
+      quickFilter: panelCommands.quickFilter,
       rename: handleRename,
       multiRename: handleCtrlM,
       search: handleAltF7,
@@ -397,7 +448,7 @@ function App(): React.JSX.Element {
       checkForUpdates: handleCheckForUpdates,
       about: handleAbout
     })
-  }, [handleF3, handleF4, handleCopy, handleMove, handlePack, handleUnpack, handleF7, handleDelete, handleRename, handleCtrlM, handleAltF7, handleCompare, handleF9, cancelOperation, handleCheckForUpdates, handleAbout, handleOpen, handleFocusAddressBar, handleCopyNames])
+  }, [handleF3, handleF4, handleCopy, handleMove, handlePack, handleUnpack, handleF7, handleDelete, handleDeletePermanent, handleCopyInPlace, handleNewFile, handleRename, handleCtrlM, handleAltF7, handleCompare, handleF9, cancelOperation, handleCheckForUpdates, handleAbout, handleOpen, handleFocusAddressBar, handleCopyNames])
 
   const handleMenuAction = useCallback((action: string) => {
     dispatchCommand(action)
@@ -407,7 +458,7 @@ function App(): React.JSX.Element {
     <div className="appShell">
       <MenuBar onAction={handleMenuAction} />
       <DualPanel />
-      {showCommandLine && <CommandLine />}
+      {(showCommandLine || commandLineSummoned) && <CommandLine />}
       {bottomBar === 'fnkeys' && (
         <FunctionKeyBar
           onF1={handleAbout}
@@ -434,6 +485,11 @@ function App(): React.JSX.Element {
           entries={pendingOp.entries}
           sourceDir={pendingOp.sourceDir}
           destDir={pendingOp.destDir}
+          toTrash={
+            pendingOp.type === 'delete' &&
+            !pendingOp.permanent &&
+            supportsTrash(pendingOp.sourcePluginId)
+          }
           onConfirm={confirmOperation}
           onCancel={cancelOperation}
         />
@@ -441,6 +497,15 @@ function App(): React.JSX.Element {
 
       {mkdirDialog && (
         <MkdirDialog onClose={() => setMkdirDialog(false)} onSubmit={handleF7Submit} />
+      )}
+      {paletteOpen && <CommandPalette onClose={() => setPaletteOpen(false)} />}
+      {newFileDialog && (
+        <MkdirDialog
+          title="New File"
+          placeholder="File name"
+          onClose={() => setNewFileDialog(false)}
+          onSubmit={handleNewFileSubmit}
+        />
       )}
 
       {settingsOpen && <SettingsDialog onClose={() => setSettingsOpen(false)} />}

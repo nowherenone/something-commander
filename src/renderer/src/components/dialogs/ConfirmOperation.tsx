@@ -18,6 +18,8 @@ interface ConfirmOperationProps {
   entries: Entry[]
   sourceDir: string
   destDir: string
+  /** Delete only: items go to the OS trash rather than being erased. */
+  toTrash?: boolean
   onConfirm: (destDir: string) => void
   onCancel: () => void
 }
@@ -27,6 +29,7 @@ export function ConfirmOperation({
   entries,
   sourceDir,
   destDir,
+  toTrash,
   onConfirm,
   onCancel
 }: ConfirmOperationProps): React.JSX.Element {
@@ -101,7 +104,10 @@ export function ConfirmOperation({
 
   useEffect(() => {
     const handler = (e: KeyboardEvent): void => {
-      if (e.key === 'Enter') {
+      if (e.key === 'Enter' && document.activeElement instanceof HTMLButtonElement) {
+        // Enter presses the focused button — Tab to Cancel, Enter must cancel.
+        e.stopPropagation()
+      } else if (e.key === 'Enter') {
         e.preventDefault()
         e.stopPropagation()
         onConfirm(editDest)
@@ -127,7 +133,7 @@ export function ConfirmOperation({
   }, [onCancel])
 
   return (
-    <div className={styles.overlay} onClick={onCancel}>
+    <div role="dialog" aria-modal="true" className={styles.overlay} onClick={onCancel}>
       <div
         className={`${styles.dialog} ${styles.confirmDialog}`}
         onClick={(e) => e.stopPropagation()}
@@ -199,9 +205,16 @@ export function ConfirmOperation({
             </div>
           )}
 
-          {type === 'delete' && (
-            <div className={styles.confirmDanger}>This action cannot be undone.</div>
-          )}
+          {type === 'delete' &&
+            (toTrash ? (
+              <p className={styles.settingsHint}>
+                Items go to the trash. Shift+Delete erases them permanently.
+              </p>
+            ) : (
+              <div className={styles.confirmDanger}>
+                Permanent delete. This action cannot be undone.
+              </div>
+            ))}
         </div>
         <div className={styles.dialogFooter}>
           <button className={`${styles.btn} ${styles.btnSecondary}`} onClick={onCancel}>

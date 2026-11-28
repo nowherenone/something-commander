@@ -10,6 +10,7 @@ import type {
   OperationResult
 } from '@shared/types'
 import { makeDirectoryEntry, makeFileEntry, getExtension } from '../base-plugin'
+import { joinDestIdOrEmpty } from '@shared/location-id'
 
 interface SftpConnection {
   id: string
@@ -105,7 +106,9 @@ export class SftpPlugin implements BrowsePlugin {
   }
 
   getSupportedOperations(): PluginOperation[] {
-    return ['delete', 'rename', 'createDirectory', 'copy', 'move']
+    // Only what executeOperation really implements. Copy/move in and out go
+    // through createReadStream / writeFromStream, not through a plugin op.
+    return ['delete', 'rename', 'createDirectory']
   }
 
   async enumerateFiles(
@@ -114,54 +117,43 @@ export class SftpPlugin implements BrowsePlugin {
   ): Promise<Array<{ sourcePath: string; destPath: string; size: number; isDirectory: boolean; relativePath: string }>> {
     const result: Array<{ sourcePath: string; destPath: string; size: number; isDirectory: boolean; relativePath: string }> = []
 
-    const walk = async (conn: SftpConnection, remotePath: string, destBase: string, relBase: string): Promise<void> => {
-      try {
-        const listing = await conn.client.list(remotePath || '/')
-        for (const item of listing) {
-          if (item.name === '.' || item.name === '..') continue
-          const childRemote = remotePath ? `${remotePath}/${item.name}`.replace(/\/+/, '/') : `/${item.name}`
-          const childDest = `${destBase}/${item.name}`
-          const childRel = relBase ? `${relBase}/${item.name}` : item.name
-          const isDir = item.type === 'd'
-          const childEntryId = `${conn.id}::${childRemote}`
-          if (isDir) {
-            result.push({ sourcePath: childEntryId, destPath: childDest, size: 0, isDirectory: true, relativePath: childRel })
-            await walk(conn, childRemote, childDest, childRel)
-          } else {
-            result.push({ sourcePath: childEntryId, destPath: childDest, size: item.size || 0, isDirectory: false, relativePath: childRel })
-          }
+    // Listing errors propagate: a swallowed error here turned an unreadable
+    // or disconnected source into a "successful" copy of nothing.
+    const walk = async (conn: SftpConnection, remotePath: string, _destBase: string, relBase: string): Promise<void> => {
+      const listing = await conn.client.list(remotePath || '/')
+      for (const item of listing) {
+        if (item.name === '.' || item.name === '..') continue
+        const childRemote = path.posix.join(remotePath || '/', item.name)
+        const childRel = relBase ? `${relBase}/${item.name}` : item.name
+        const childDest = joinDestIdOrEmpty(destDir, childRel)
+        const childEntryId = `${conn.id}::${childRemote}`
+        if (item.type === 'd') {
+          result.push({ sourcePath: childEntryId, destPath: childDest, size: 0, isDirectory: true, relativePath: childRel })
+          await walk(conn, childRemote, childDest, childRel)
+        } else {
+          result.push({ sourcePath: childEntryId, destPath: childDest, size: item.size || 0, isDirectory: false, relativePath: childRel })
         }
-      } catch {
-        // skip unreadable
       }
     }
 
     for (const entryId of entryIds) {
       const [connId, remotePath] = this.parseLocation(entryId)
       const conn = this.connections.get(connId)
-      if (!conn) continue
-      const baseName = remotePath ? remotePath.split('/').pop() || '' : ''
-      const destBase = destDir ? `${destDir}/${baseName}`.replace(/\/+/, '/') : baseName
-      const isDir = await this.isDirectory(conn, remotePath)
-      if (isDir || remotePath === '' || remotePath === '/') {
-        const relBase = baseName
-        result.push({ sourcePath: entryId, destPath: destBase, size: 0, isDirectory: true, relativePath: relBase })
-        await walk(conn, remotePath || '/', destBase, relBase)
+      if (!conn) throw new Error(`Not connected to ${connId}`)
+      const baseName = remotePath.split('/').filter(Boolean).pop() || ''
+      const destBase = baseName ? joinDestIdOrEmpty(destDir, baseName) : destDir
+      const isRoot = remotePath === '' || remotePath === '/'
+      const stat = isRoot ? null : await conn.client.stat(remotePath)
+      if (isRoot || stat?.isDirectory) {
+        if (baseName) {
+          result.push({ sourcePath: entryId, destPath: destBase, size: 0, isDirectory: true, relativePath: baseName })
+        }
+        await walk(conn, remotePath || '/', destBase, baseName)
       } else {
-        const stat = await conn.client.stat(remotePath).catch(() => ({ size: 0 }))
-        result.push({ sourcePath: entryId, destPath: `${destDir}/${baseName}`.replace(/\/+/, '/'), size: (stat as any).size || 0, isDirectory: false, relativePath: baseName })
+        result.push({ sourcePath: entryId, destPath: destBase, size: stat?.size || 0, isDirectory: false, relativePath: baseName })
       }
     }
     return result
-  }
-
-  private async isDirectory(conn: SftpConnection, remotePath: string): Promise<boolean> {
-    try {
-      const stat = await conn.client.stat(remotePath)
-      return stat.isDirectory
-    } catch {
-      return true // assume dir for root
-    }
   }
 
   async executeOperation(op: OperationRequest): Promise<OperationResult> {
@@ -173,7 +165,7 @@ export class SftpPlugin implements BrowsePlugin {
             const conn = this.connections.get(connId)
             if (!conn) throw new Error('Not connected')
             if (entry.isContainer) {
-              await conn.client.rmdir(remotePath, true)
+              await conn.client.rmdir(remotePath, !op.onlyIfEmpty)
             } else {
               await conn.client.delete(remotePath)
             }
@@ -208,7 +200,14 @@ export class SftpPlugin implements BrowsePlugin {
     const conn = this.connections.get(connId)
     if (!conn) throw new Error('Not connected')
     // ssh2-sftp-client exposes the underlying sftp session for low-level operations
-    const sftp = (conn.client as unknown as { sftp: { open: Function; read: Function; close: Function } }).sftp
+    type Cb<T> = (err: Error | null, value: T) => void
+    const sftp = (conn.client as unknown as {
+      sftp: {
+        open(path: string, flags: string, cb: Cb<Buffer>): void
+        read(handle: Buffer, buf: Buffer, off: number, len: number, pos: number, cb: Cb<number>): void
+        close(handle: Buffer, cb: () => void): void
+      }
+    }).sftp
     if (!sftp?.open) {
       // Fallback: read via stream with range option
       const stream = conn.client.createReadStream(remotePath, {

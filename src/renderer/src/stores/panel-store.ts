@@ -2,6 +2,7 @@ import { create } from 'zustand'
 import type { Entry, ColumnDefinition } from '@shared/types'
 import { type SortConfig, sortEntries } from '../utils/sort'
 import { isArchivePath, parseArchivePath } from '../utils/archive-path'
+import { hasArchiveExtension } from '@shared/location-id'
 import { getExtension } from '../utils/entry-helpers'
 import { buildDirView, findEntryIndexById, findEntryIndexByName } from './panel-store-helpers'
 import { showToast } from '../components/layout/Toast'
@@ -45,6 +46,61 @@ export interface TabState {
   error: string | null
   errorFolderIds: Set<string>
   renamingEntryId: string | null
+  /** Visited locations, oldest first (Alt+Left / Alt+Right). */
+  history: HistoryEntry[]
+  historyIndex: number
+  /** Quick filter (Ctrl+S): `entries` holds only names containing this text. */
+  filter: string
+  /** The full listing while a filter is active; null otherwise. */
+  unfilteredEntries: Entry[] | null
+}
+
+export interface HistoryEntry {
+  pluginId: string
+  locationId: string | null
+}
+
+const HISTORY_MAX = 50
+/**
+ * Which panel holds a tab *now*. A navigation is async; by the time its
+ * listing arrives Ctrl+U may have moved the tab to the other side, and the
+ * result must follow the tab rather than land in whatever sits there instead.
+ */
+function panelOfTab(
+  state: { left: PanelSlice; right: PanelSlice },
+  tabId: string,
+  fallback: 'left' | 'right'
+): 'left' | 'right' {
+  if (state.left.tabs.some((t) => t.id === tabId)) return 'left'
+  if (state.right.tabs.some((t) => t.id === tabId)) return 'right'
+  return fallback
+}
+
+/** Latest navigation per tab: a slow earlier listing must not overwrite a later one. */
+const navSeq = new Map<string, number>()
+function beginNavigation(tabId: string): () => boolean {
+  const seq = (navSeq.get(tabId) ?? 0) + 1
+  navSeq.set(tabId, seq)
+  return () => navSeq.get(tabId) === seq
+}
+
+/** Record a visit: drops any "forward" tail, skips a repeat of the current spot. */
+export function pushHistory(
+  tab: Pick<TabState, 'history' | 'historyIndex'>,
+  visit: HistoryEntry
+): Pick<TabState, 'history' | 'historyIndex'> {
+  const past = tab.history ?? []
+  const index = tab.historyIndex ?? past.length - 1
+  const current = past[index]
+  if (current && current.pluginId === visit.pluginId && current.locationId === visit.locationId) {
+    return { history: past, historyIndex: index }
+  }
+  const history = [...past.slice(0, index + 1), visit].slice(-HISTORY_MAX)
+  return { history, historyIndex: history.length - 1 }
+}
+
+export function matchesFilter(entry: Entry, filter: string): boolean {
+  return entry.name.toLowerCase().includes(filter.toLowerCase())
 }
 
 function createInitialTab(): TabState {
@@ -64,7 +120,11 @@ function createInitialTab(): TabState {
     isLoading: false,
     error: null,
     errorFolderIds: new Set(),
-    renamingEntryId: null
+    renamingEntryId: null,
+    history: [],
+    historyIndex: -1,
+    filter: '',
+    unfilteredEntries: null
   }
 }
 
@@ -103,12 +163,26 @@ interface PanelStoreState {
 
   // Navigation & data
   navigate: (panelId: 'left' | 'right', locationId: string | null) => Promise<void>
-  navigateWithPlugin: (panelId: 'left' | 'right', pluginId: string, locationId: string | null) => Promise<void>
+  navigateWithPlugin: (
+    panelId: 'left' | 'right',
+    pluginId: string,
+    locationId: string | null,
+    /** `recordHistory: false` when replaying history (Alt+Left / Alt+Right). */
+    opts?: { recordHistory?: boolean }
+  ) => Promise<void>
   refresh: (panelId: 'left' | 'right') => Promise<void>
   refreshAllPanels: () => Promise<void>
   setSort: (panelId: 'left' | 'right', config: SortConfig) => void
   toggleHidden: (panelId: 'left' | 'right') => void
   setCursor: (panelId: 'left' | 'right', index: number) => void
+  /** Alt+Left / Alt+Right: step through the tab's visited locations. */
+  goBack: (panelId: 'left' | 'right') => Promise<void>
+  goForward: (panelId: 'left' | 'right') => Promise<void>
+  /** Ctrl+S quick filter; an empty string clears it. */
+  setFilter: (panelId: 'left' | 'right', filter: string) => void
+  /** Ctrl+U: exchange what the two panels show. */
+  swapPanels: () => void
+  nextTab: (panelId: 'left' | 'right', step: 1 | -1) => void
 
   // Selection
   toggleSelect: (panelId: 'left' | 'right', entryId: string) => void
@@ -136,6 +210,30 @@ function globToRegex(pattern: string): RegExp {
   return new RegExp(`^${escaped}$`, 'i')
 }
 
+async function stepHistory(
+  get: () => PanelStoreState,
+  set: (partial: Partial<PanelStoreState>) => void,
+  panelId: 'left' | 'right',
+  step: 1 | -1
+): Promise<void> {
+  const tab = getActiveTab(get()[panelId])
+  const target = tab.history?.[tab.historyIndex + step]
+  if (!target) return
+  await get().navigateWithPlugin(panelId, target.pluginId, target.locationId, {
+    recordHistory: false
+  })
+  // Move the pointer only if we actually arrived (a vanished folder stays put).
+  const after = getActiveTab(get()[panelId])
+  if (after.id === tab.id && after.pluginId === target.pluginId && after.locationId === target.locationId) {
+    set({
+      [panelOfTab(get(), tab.id, panelId)]: updateTab(get()[panelOfTab(get(), tab.id, panelId)], tab.id, (t) => ({
+        ...t,
+        historyIndex: tab.historyIndex + step
+      }))
+    })
+  }
+}
+
 export const usePanelStore = create<PanelStoreState>((set, get) => ({
   left: createInitialPanel(),
   right: createInitialPanel(),
@@ -150,10 +248,13 @@ export const usePanelStore = create<PanelStoreState>((set, get) => ({
       pluginId: currentTab.pluginId,
       locationId: currentTab.locationId,
       locationDisplay: currentTab.locationDisplay,
-      entries: currentTab.entries,
+      // The new tab starts unfiltered, so it must get the whole listing.
+      entries: currentTab.unfilteredEntries ?? currentTab.entries,
       parentId: currentTab.parentId,
       sortConfig: currentTab.sortConfig,
-      showHidden: currentTab.showHidden
+      showHidden: currentTab.showHidden,
+      history: currentTab.history,
+      historyIndex: currentTab.historyIndex
     }
     set({
       [panelId]: {
@@ -195,14 +296,23 @@ export const usePanelStore = create<PanelStoreState>((set, get) => ({
 
     // Auto-detect archive paths and redirect to navigateWithPlugin
     // Only do this from local-filesystem — other plugins (smb, sftp, s3) use :: as their own separator
-    if (locationId && isArchivePath(locationId) && tab.pluginId === 'local-filesystem') {
+    if (
+      locationId &&
+      tab.pluginId === 'local-filesystem' &&
+      isArchivePath(locationId) &&
+      // A real folder may legally be called "Foo::Bar" — only an archive file
+      // in front of the `::` makes this an archive location.
+      hasArchiveExtension(locationId.slice(0, locationId.indexOf('::')))
+    ) {
       return get().navigateWithPlugin(panelId, 'archive', locationId)
     }
 
     set({ [panelId]: updateTab(panel, tab.id, (t) => ({ ...t, isLoading: true, error: null })) })
+    const isLatest = beginNavigation(tab.id)
 
     try {
       const result = await window.api.plugins.readDirectory(tab.pluginId, locationId)
+      if (!isLatest()) return
       const currentTab = getActiveTab(get()[panelId])
 
       const view = buildDirView(result, {
@@ -215,7 +325,7 @@ export const usePanelStore = create<PanelStoreState>((set, get) => ({
       })
 
       set({
-        [panelId]: updateTab(get()[panelId], tab.id, (t) => ({
+        [panelOfTab(get(), tab.id, panelId)]: updateTab(get()[panelOfTab(get(), tab.id, panelId)], tab.id, (t) => ({
           ...t,
           ...view,
           showHidden: showHiddenFiles(),
@@ -225,17 +335,21 @@ export const usePanelStore = create<PanelStoreState>((set, get) => ({
           calculatingFolderIds: new Set(),
           isLoading: false,
           error: null,
-          renamingEntryId: null
+          renamingEntryId: null,
+          filter: '',
+          unfilteredEntries: null,
+          ...pushHistory(t, { pluginId: t.pluginId, locationId })
         }))
       })
 
       window.api.store.set(`panel-${panelId}-state`, { pluginId: tab.pluginId, locationId: locationId || '' })
     } catch (err) {
+      if (!isLatest()) return
       // Don't replace current view — stay where we are, mark the folder as error
       const errorSet = new Set(getActiveTab(get()[panelId]).errorFolderIds)
       if (locationId) errorSet.add(locationId)
       set({
-        [panelId]: updateTab(get()[panelId], tab.id, (t) => ({
+        [panelOfTab(get(), tab.id, panelId)]: updateTab(get()[panelOfTab(get(), tab.id, panelId)], tab.id, (t) => ({
           ...t,
           isLoading: false,
           error: null,
@@ -246,7 +360,7 @@ export const usePanelStore = create<PanelStoreState>((set, get) => ({
     }
   },
 
-  navigateWithPlugin: async (panelId, pluginId, locationId) => {
+  navigateWithPlugin: async (panelId, pluginId, locationId, opts) => {
     const panel = get()[panelId]
     const tab = getActiveTab(panel)
     const previousLocationId = tab.locationId
@@ -259,9 +373,11 @@ export const usePanelStore = create<PanelStoreState>((set, get) => ({
         error: null
       }))
     })
+    const isLatest = beginNavigation(tab.id)
 
     try {
       const result = await window.api.plugins.readDirectory(pluginId, locationId)
+      if (!isLatest()) return
       const currentTab = getActiveTab(get()[panelId])
 
       // When exiting an archive, previousLocationId is "path::" — strip to match
@@ -278,7 +394,7 @@ export const usePanelStore = create<PanelStoreState>((set, get) => ({
       })
 
       set({
-        [panelId]: updateTab(get()[panelId], tab.id, (t) => ({
+        [panelOfTab(get(), tab.id, panelId)]: updateTab(get()[panelOfTab(get(), tab.id, panelId)], tab.id, (t) => ({
           ...t,
           ...view,
           showHidden: showHiddenFiles(),
@@ -289,14 +405,18 @@ export const usePanelStore = create<PanelStoreState>((set, get) => ({
           calculatingFolderIds: new Set(),
           isLoading: false,
           error: null,
-          renamingEntryId: null
+          renamingEntryId: null,
+          filter: '',
+          unfilteredEntries: null,
+          ...(opts?.recordHistory === false ? {} : pushHistory(t, { pluginId, locationId }))
         }))
       })
 
       window.api.store.set(`panel-${panelId}-state`, { pluginId, locationId: locationId || '' })
     } catch (err) {
+      if (!isLatest()) return
       set({
-        [panelId]: updateTab(get()[panelId], tab.id, (t) => ({
+        [panelOfTab(get(), tab.id, panelId)]: updateTab(get()[panelOfTab(get(), tab.id, panelId)], tab.id, (t) => ({
           ...t,
           isLoading: false,
           error: null
@@ -332,13 +452,26 @@ export const usePanelStore = create<PanelStoreState>((set, get) => ({
       })
 
       set({
-        [panelId]: updateTab(get()[panelId], tab.id, (t) => ({
-          ...t,
-          ...view,
-          showHidden: showHiddenFiles(),
-          isLoading: false,
-          error: null
-        }))
+        [panelOfTab(get(), tab.id, panelId)]: updateTab(get()[panelOfTab(get(), tab.id, panelId)], tab.id, (t) => {
+          if (!t.filter) {
+            return { ...t, ...view, showHidden: showHiddenFiles(), isLoading: false, error: null }
+          }
+          // A quick filter survives the reread: re-apply it to the fresh listing.
+          const offset = parentOffset(t)
+          const entries = view.entries.filter((e) => matchesFilter(e, t.filter))
+          const kept = oldEntryName ? findEntryIndexByName(entries, oldEntryName) : -1
+          const maxIdx = Math.max(0, entries.length - 1 + offset)
+          return {
+            ...t,
+            ...view,
+            entries,
+            unfilteredEntries: view.entries,
+            cursorIndex: kept >= 0 ? kept + offset : Math.min(t.cursorIndex, maxIdx),
+            showHidden: showHiddenFiles(),
+            isLoading: false,
+            error: null
+          }
+        })
       })
     } catch {
       // Silently fail on refresh errors
@@ -349,7 +482,57 @@ export const usePanelStore = create<PanelStoreState>((set, get) => ({
     const panel = get()[panelId]
     const tab = getActiveTab(panel)
     const entries = sortEntries(tab.entries, config)
-    set({ [panelId]: updateTab(panel, tab.id, (t) => ({ ...t, sortConfig: config, entries })) })
+    const unfilteredEntries = tab.unfilteredEntries && sortEntries(tab.unfilteredEntries, config)
+    set({
+      [panelId]: updateTab(panel, tab.id, (t) => ({
+        ...t,
+        sortConfig: config,
+        entries,
+        unfilteredEntries
+      }))
+    })
+  },
+
+  goBack: async (panelId) => stepHistory(get, set, panelId, -1),
+  goForward: async (panelId) => stepHistory(get, set, panelId, 1),
+
+  setFilter: (panelId, filter) => {
+    const panel = get()[panelId]
+    const tab = getActiveTab(panel)
+    const all = tab.unfilteredEntries ?? tab.entries
+    const offset = parentOffset(tab)
+    const cursorId = tab.entries[tab.cursorIndex - offset]?.id
+    const entries = filter ? all.filter((e) => matchesFilter(e, filter)) : all
+    // Keep the cursor on the same file when it survives the filter; otherwise
+    // land on the first match (not on "..").
+    const kept = cursorId ? entries.findIndex((e) => e.id === cursorId) : -1
+    const cursorIndex = kept >= 0 ? kept + offset : entries.length > 0 ? offset : 0
+    set({
+      [panelId]: updateTab(panel, tab.id, (t) => ({
+        ...t,
+        filter,
+        entries,
+        unfilteredEntries: filter ? all : null,
+        cursorIndex
+      }))
+    })
+  },
+
+  swapPanels: () => {
+    const { left, right } = get()
+    set({ left: right, right: left })
+    for (const id of ['left', 'right'] as const) {
+      const t = getActiveTab(get()[id])
+      window.api.store.set(`panel-${id}-state`, { pluginId: t.pluginId, locationId: t.locationId || '' })
+    }
+  },
+
+  nextTab: (panelId, step) => {
+    const panel = get()[panelId]
+    const n = panel.tabs.length
+    if (n < 2) return
+    const i = panel.tabs.findIndex((t) => t.id === panel.activeTabId)
+    set({ [panelId]: { ...panel, activeTabId: panel.tabs[(i + step + n) % n].id } })
   },
 
   toggleHidden: (_panelId) => {
@@ -418,7 +601,7 @@ export const usePanelStore = create<PanelStoreState>((set, get) => ({
       const calcSet = new Set(get()[panelId] ? getActiveTab(get()[panelId]).calculatingFolderIds : [])
       calcSet.add(entry.id)
       set({
-        [panelId]: updateTab(get()[panelId], tab.id, (t) => ({
+        [panelOfTab(get(), tab.id, panelId)]: updateTab(get()[panelOfTab(get(), tab.id, panelId)], tab.id, (t) => ({
           ...t,
           calculatingFolderIds: new Set(calcSet)
         }))
@@ -431,7 +614,7 @@ export const usePanelStore = create<PanelStoreState>((set, get) => ({
           const newCalc = new Set(currentTab.calculatingFolderIds)
           newCalc.delete(entry.id)
           set({
-            [panelId]: updateTab(get()[panelId], tab.id, (t) => ({
+            [panelOfTab(get(), tab.id, panelId)]: updateTab(get()[panelOfTab(get(), tab.id, panelId)], tab.id, (t) => ({
               ...t,
               entries: t.entries.map((e) => (e.id === entry.id ? { ...e, size } : e)),
               calculatingFolderIds: newCalc
@@ -448,7 +631,10 @@ export const usePanelStore = create<PanelStoreState>((set, get) => ({
     set({
       [panelId]: updateTab(panel, tab.id, (t) => ({
         ...t,
-        entries: t.entries.map((e) => (e.id === entryId ? { ...e, size } : e))
+        entries: t.entries.map((e) => (e.id === entryId ? { ...e, size } : e)),
+        unfilteredEntries:
+          t.unfilteredEntries &&
+          t.unfilteredEntries.map((e) => (e.id === entryId ? { ...e, size } : e))
       }))
     })
   },

@@ -33,10 +33,11 @@
   border-color: var(--accent);
 }
 
-.toolBtnActive {
-  background: var(--accent) !important;
-  color: var(--text-on-accent) !important;
-  border-color: var(--accent) !important;
+.toolBtn.toolBtnActive,
+.toolBtn.toolBtnActive:hover {
+  background: var(--accent);
+  color: var(--text-on-accent);
+  border-color: var(--accent);
 }
 
 .legend {

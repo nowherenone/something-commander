@@ -175,10 +175,11 @@ describe('ArchivePlugin write operations', () => {
       expect(result).toHaveLength(2)
     })
 
-    it('returns empty for missing entry', async () => {
+    it('rejects for a missing entry (an empty list would read as "nothing to copy, success")', async () => {
       const zipPath = await createTestZip(tmpDir, 'test.zip', { 'a.txt': 'a' })
-      const result = await plugin.enumerateFiles([`${zipPath}::nope.txt`], '/dest')
-      expect(result).toHaveLength(0)
+      await expect(plugin.enumerateFiles([`${zipPath}::nope.txt`], '/dest')).rejects.toThrow(
+        /not found in archive/i
+      )
     })
   })
 

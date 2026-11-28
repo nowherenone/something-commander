@@ -11,6 +11,7 @@ function FnKey({ fkey, label, onClick }: FnKeyProps): React.JSX.Element {
   return (
     <button
       className={styles.fnButton}
+      title={`${fkey} ${label}`}
       onClick={onClick}
       // Mouse users don't expect a clicked key-bar button to keep focus and
       // re-fire on their next Enter/Space; keyboard activation keeps focus.

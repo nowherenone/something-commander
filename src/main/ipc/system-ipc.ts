@@ -3,7 +3,7 @@ import * as fs from 'fs/promises'
 import * as fsSync from 'fs'
 import * as os from 'os'
 import * as path from 'path'
-import { exec, spawn, spawnSync } from 'child_process'
+import { exec, spawn } from 'child_process'
 import { IPC_CHANNELS } from '@shared/types/ipc-channels'
 import { pluginManager } from '../plugins/plugin-manager'
 
@@ -158,12 +158,12 @@ export function registerSystemIPC(): void {
     if (paths.length === 0) return
     // startDrag's uri-list has no CRLF and no file bytes. Targets that read
     // the file handle then save a 0-byte file ("the file is empty").
-    if (process.platform === 'linux' && dragFilesOnLinux(paths)) return
-    event.sender.startDrag({
-      file: paths[0],
-      files: paths,
-      icon: getDragIcon()
-    })
+    const electronDrag = (): void => {
+      if (event.sender.isDestroyed()) return
+      event.sender.startDrag({ file: paths[0], files: paths, icon: getDragIcon() })
+    }
+    if (process.platform === 'linux' && dragFilesOnLinux(paths, electronDrag)) return
+    electronDrag()
   })
 
   setupDriveWatchers()
@@ -200,13 +200,37 @@ function linuxDragScript(): string | null {
   return null
 }
 
-/** True when the GTK drag ran to completion. False falls back to startDrag. */
-function dragFilesOnLinux(paths: string[]): boolean {
+/** A helper that dies this fast never got as far as starting a drag. */
+const LINUX_DRAG_STARTUP_MS = 400
+
+/**
+ * Hand the drag to the GTK helper. Returns false when the helper can't be
+ * launched (caller falls back to startDrag right away).
+ *
+ * The helper runs for as long as the user holds the drag, so it must not be
+ * waited on synchronously: a blocked main process can't answer the drag
+ * protocol, which made our own window refuse the very drop being dragged
+ * (panel to panel) and froze the UI for the duration.
+ */
+function dragFilesOnLinux(paths: string[], fallback: () => void): boolean {
   const script = linuxDragScript()
   if (!script) return false
   try {
-    const result = spawnSync('python3', [script, ...paths], { stdio: 'ignore' })
-    return result.status === 0
+    const startedAt = Date.now()
+    const child = spawn('python3', [script, ...paths], { stdio: 'ignore' })
+    let settled = false
+    const failedEarly = (): void => {
+      if (settled) return
+      settled = true
+      // Only worth falling back while the mouse button is plausibly still down.
+      if (Date.now() - startedAt < LINUX_DRAG_STARTUP_MS) fallback()
+    }
+    child.on('error', failedEarly)
+    child.on('exit', (code) => {
+      if (code === 0) settled = true
+      else failedEarly()
+    })
+    return true
   } catch {
     return false
   }

@@ -8,6 +8,27 @@
   z-index: var(--z-dialog);
   backdrop-filter: blur(6px);
   -webkit-backdrop-filter: blur(6px);
+  animation: overlayIn var(--dur-modal) ease-out;
+}
+
+@keyframes overlayIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes dialogIn {
+  from {
+    opacity: 0;
+    transform: scale(0.97) translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
 }
 
 .dialog {
@@ -21,6 +42,13 @@
   display: flex;
   flex-direction: column;
   box-shadow: var(--shadow-dialog);
+  animation: dialogIn var(--dur-modal) ease-out;
+}
+
+/* The dialog itself takes focus when nothing inside asks for it (focus trap);
+   that programmatic focus must not paint a ring around the whole sheet. */
+.dialog:focus {
+  outline: none;
 }
 
 .dialogWide {
@@ -98,9 +126,11 @@
   color: var(--text-primary);
 }
 
-.settingsTabActive {
-  background: var(--accent) !important;
-  color: var(--text-on-accent) !important;
+.settingsTab.settingsTabActive,
+.settingsTab.settingsTabActive:hover {
+  background: var(--accent-tint);
+  color: var(--text-primary);
+  font-weight: var(--font-weight-semibold);
 }
 
 .settingsContent {
@@ -156,7 +186,7 @@
 .settingsSelect:focus {
   border-color: var(--border-focus);
   outline: none;
-  box-shadow: 0 0 0 2px var(--accent-soft);
+  box-shadow: var(--focus-ring);
 }
 
 .settingsCheckbox {
@@ -280,7 +310,7 @@
   font-family: var(--font-mono);
   font-size: var(--font-size-small);
   outline: none;
-  box-shadow: 0 0 0 2px var(--accent-soft);
+  box-shadow: var(--focus-ring);
 }
 
 .confirmDanger {
@@ -355,7 +385,11 @@
 
 .formInput:focus {
   border-color: var(--border-focus);
-  box-shadow: 0 0 0 2px var(--accent-soft);
+  box-shadow: var(--focus-ring);
+}
+
+.formInput::placeholder {
+  color: var(--text-muted);
 }
 
 .formCheck {
@@ -496,8 +530,8 @@
 }
 
 .aboutName {
-  font-size: 16px;
-  font-weight: 600;
+  font-size: var(--font-size-display);
+  font-weight: var(--font-weight-semibold);
   color: var(--text-primary);
 }
 
@@ -549,7 +583,7 @@
 .renameFailuresTitle {
   color: var(--danger);
   font-size: var(--font-size-small);
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 
 .renameFailuresList {
@@ -687,4 +721,104 @@
 .ncAddRow {
   display: flex;
   gap: var(--space-4);
+}
+
+/* Search dialog */
+.searchScope {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  height: var(--control-height-lg);
+  padding: 0 var(--space-4);
+  border: var(--border-width) solid var(--border-subtle);
+  border-radius: var(--radius-xs);
+  background: var(--bg-primary);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-small);
+}
+
+/* One line, truncated from the left so the folder you are in stays visible */
+.searchScopePath {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: rtl;
+  text-align: left;
+}
+
+.searchResults {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  background: var(--bg-primary);
+}
+
+.searchRow {
+  cursor: pointer;
+}
+
+.searchName {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.searchNameDir {
+  color: var(--tint-folder);
+  font-weight: var(--font-weight-semibold);
+}
+
+.searchPath {
+  max-width: 400px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-tiny);
+}
+
+.dataTable td.searchPath {
+  color: var(--text-muted);
+}
+
+.searchSize {
+  width: 96px;
+  text-align: right;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.dataTable th.searchSize {
+  text-align: right;
+}
+
+.dataTable td.searchSize {
+  color: var(--text-secondary);
+}
+
+.searchEmpty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  height: 100%;
+  padding: var(--space-6);
+  color: var(--text-muted);
+  font-size: var(--font-size-small);
+  text-align: center;
+}
+
+.footerNote {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-muted);
+  font-size: var(--font-size-tiny);
+  font-variant-numeric: tabular-nums;
 }

@@ -17,7 +17,7 @@ interface PluginsAPI {
   statEntry(
     pluginId: string,
     entryId: string
-  ): Promise<{ size: number; modifiedAt: number; isDirectory?: boolean } | null>
+  ): Promise<{ size: number; modifiedAt: number; isDirectory?: boolean; fileId?: string } | null>
   getSize(pluginId: string, entryId: string): Promise<number>
 }
 
@@ -109,8 +109,9 @@ interface UtilAPI {
   enumerateFiles(
     pluginId: string,
     entryIds: string[],
-    destDir: string
-  ): Promise<Array<{ sourcePath: string; destPath: string; size: number; isDirectory: boolean; relativePath: string }>>
+    destDir: string,
+    options?: { operation?: 'copy' | 'move'; destinationPluginId?: string }
+  ): Promise<Array<{ sourcePath: string; destPath: string; size: number; isDirectory: boolean; relativePath: string; isSymlink?: boolean }>>
   startNativeDrag(filePaths: string[]): void
   onDrivesChanged(callback: () => void): () => void
 }
