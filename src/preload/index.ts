@@ -37,9 +37,21 @@ const utilAPI = {
   runCommand: (
     command: string,
     cwd: string,
-    shell?: string
-  ): Promise<{ stdout: string; stderr: string; code: number }> =>
-    ipcRenderer.invoke(IPC_CHANNELS.RUN_COMMAND, command, cwd, shell),
+    shell?: string,
+    runId?: string
+  ): Promise<{
+    stdout: string
+    stderr: string
+    code: number
+    cancelled?: boolean
+    signal?: string
+    truncated?: boolean
+    spawnError?: string
+  }> => ipcRenderer.invoke(IPC_CHANNELS.RUN_COMMAND, command, cwd, shell, runId),
+
+  /** Kill the command started with this runId (and everything it spawned). */
+  cancelCommand: (runId: string): Promise<boolean> =>
+    ipcRenderer.invoke(IPC_CHANNELS.CANCEL_COMMAND, runId),
 
   readFileContent: (
     filePath: string,
@@ -51,9 +63,34 @@ const utilAPI = {
     rootPath: string,
     pattern: string,
     contentPattern: string,
-    maxResults?: number
+    maxResults?: number,
+    searchId?: string
   ): Promise<Array<{ path: string; name: string; isDirectory: boolean; size: number }>> =>
-    ipcRenderer.invoke(IPC_CHANNELS.SEARCH_FILES, rootPath, pattern, contentPattern, maxResults),
+    ipcRenderer.invoke(
+      IPC_CHANNELS.SEARCH_FILES,
+      rootPath,
+      pattern,
+      contentPattern,
+      maxResults,
+      searchId
+    ),
+
+  /** Stop the search started with this searchId; it resolves with what it found so far. */
+  cancelSearch: (searchId: string): Promise<boolean> =>
+    ipcRenderer.invoke(IPC_CHANNELS.CANCEL_SEARCH, searchId),
+
+  /** Editor → other windows: this entry was just saved. */
+  notifyEntrySaved: (pluginId: string, entryId: string): void =>
+    ipcRenderer.send(IPC_CHANNELS.ENTRY_SAVED, pluginId, entryId),
+
+  onEntrySaved: (callback: (pluginId: string, entryId: string) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, pluginId: string, entryId: string): void =>
+      callback(pluginId, entryId)
+    ipcRenderer.on(IPC_CHANNELS.ENTRY_SAVED, handler)
+    return () => {
+      ipcRenderer.removeListener(IPC_CHANNELS.ENTRY_SAVED, handler)
+    }
+  },
 
   copySingleFile: (sourcePath: string, destPath: string, isDirectory: boolean): Promise<{ success: boolean; error?: string }> =>
     ipcRenderer.invoke(IPC_CHANNELS.COPY_SINGLE_FILE, sourcePath, destPath, isDirectory),
@@ -269,6 +306,14 @@ const utilAPI = {
     const handler = () => callback()
     ipcRenderer.on(IPC_CHANNELS.DRIVES_CHANGED, handler)
     return () => ipcRenderer.removeListener(IPC_CHANNELS.DRIVES_CHANGED, handler)
+  },
+
+  watchDirectories: (dirs: string[]): void => ipcRenderer.send(IPC_CHANNELS.WATCH_DIRS, dirs),
+
+  onDirectoryChanged: (callback: (dir: string) => void) => {
+    const handler = (_e: unknown, dir: string): void => callback(dir)
+    ipcRenderer.on(IPC_CHANNELS.DIR_CHANGED, handler)
+    return () => ipcRenderer.removeListener(IPC_CHANNELS.DIR_CHANGED, handler)
   }
 }
 
@@ -301,11 +346,34 @@ const updateAPI = {
   }
 }
 
+/**
+ * Window close handshake (main/index.ts). Before the main window closes, the
+ * main process asks the renderer to write its pending state; it closes once
+ * the renderer answers (or after a timeout).
+ */
+export const APP_FLUSH_STATE = 'app:flush-state'
+export const APP_STATE_FLUSHED = 'app:state-flushed'
+
+const appAPI = {
+  /** Register the "save everything now" handler; returns an unsubscribe. */
+  onFlushState: (flush: () => Promise<void> | void): (() => void) => {
+    const handler = (): void => {
+      Promise.resolve()
+        .then(flush)
+        .catch(() => undefined)
+        .finally(() => ipcRenderer.send(APP_STATE_FLUSHED))
+    }
+    ipcRenderer.on(APP_FLUSH_STATE, handler)
+    return () => ipcRenderer.removeListener(APP_FLUSH_STATE, handler)
+  }
+}
+
 const api = {
   plugins: pluginsAPI,
   util: utilAPI,
   store: storeAPI,
-  update: updateAPI
+  update: updateAPI,
+  app: appAPI
 }
 
 if (process.contextIsolated) {

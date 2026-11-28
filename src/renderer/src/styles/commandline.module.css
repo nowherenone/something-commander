@@ -165,3 +165,45 @@
   color: var(--text-primary);
   box-shadow: inset 2px 0 0 0 var(--danger);
 }
+
+.output:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 var(--border-width) var(--border-focus);
+}
+
+/* ── A command is executing: what, and how to stop it ── */
+.running {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  flex-shrink: 1;
+  min-width: 0;
+  max-width: 45%;
+  font-family: var(--font-ui);
+  font-size: var(--font-size-tiny);
+  color: var(--text-muted);
+}
+
+.runningText {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-family: var(--font-mono);
+}
+
+.cancelRun {
+  flex-shrink: 0;
+  height: var(--control-height-sm);
+  padding: 0 var(--space-4);
+  background: var(--bg-tertiary);
+  border: var(--border-width) solid var(--border-subtle);
+  border-radius: var(--radius-xs);
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  font-size: var(--font-size-tiny);
+  cursor: pointer;
+}
+
+.cancelRun:hover {
+  background: var(--bg-hover);
+}

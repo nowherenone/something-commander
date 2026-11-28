@@ -472,3 +472,44 @@
 .owBtn:disabled:hover {
   background: none;
 }
+
+/* ── Overwrite prompt / operation dialog: keyboard + layout fixes ───────── */
+
+/* The row sits inside .overwriteBox, which already has the dialog padding. */
+.overwriteRenameRow {
+  padding: 0;
+  margin-bottom: var(--space-3);
+}
+
+/* Six actions: size to their label and wrap instead of breaking
+   "Overwrite All" over two lines. */
+.overwriteActions {
+  flex-wrap: wrap;
+}
+
+.owBtn {
+  flex: 1 1 auto;
+  white-space: nowrap;
+  padding: 0 var(--space-4);
+}
+
+/* The default button is focused when the prompt / summary appears: it must
+   be visible which one Enter will press. */
+.owBtn:focus,
+.opCancelBtn:focus,
+.opOkBtn:focus {
+  outline: var(--border-width) solid var(--border-focus);
+  outline-offset: 1px;
+}
+
+.owBtn:focus {
+  background: var(--accent);
+  color: var(--text-on-accent);
+  border-color: var(--accent);
+}
+
+/* Minimized-operation chip: above the panel status bars, not on top of the
+   right panel's free-space readout. */
+.queueBtn {
+  bottom: calc(var(--fnbar-height) + var(--statusbar-height) + var(--space-5));
+}

@@ -2,6 +2,38 @@ import React, { useState, useCallback, useEffect } from 'react'
 import { Modal } from '../primitives/Modal'
 import { FormRow } from '../primitives/FormRow'
 import styles from '../../styles/dialogs.module.css'
+import { friendlyError } from '../../utils/friendly-error'
+
+/**
+ * The port typed in the form. Empty means the default; anything that is not a
+ * whole number 1–65535 is null (it used to become 22 without a word).
+ */
+export function parsePort(text: string, fallback = 22): number | null {
+  const trimmed = text.trim()
+  if (trimmed === '') return fallback
+  if (!/^\d{1,5}$/.test(trimmed)) return null
+  const n = Number(trimmed)
+  return n >= 1 && n <= 65535 ? n : null
+}
+
+const CONNECTION_PATTERNS: Array<[RegExp, string]> = [
+  [/authentication (methods )?failed|auth(entication)? fail|LOGON_FAILURE|ACCESS_DENIED|InvalidAccessKeyId|SignatureDoesNotMatch|permission denied|wrong password/i,
+    'Sign-in failed — check the user name and password'],
+  [/ENOTFOUND|EAI_AGAIN|getaddrinfo|BAD_NETWORK_NAME|NoSuchBucket/i, 'Not found — check the name'],
+  [/ECONNREFUSED/i, 'Connection refused — nothing is listening on that address and port'],
+  [/ETIMEDOUT|timed out|timeout/i, 'No answer — the connection timed out'],
+  [/EHOSTUNREACH|ENETUNREACH|HOST_UNREACHABLE/i, 'The server is not reachable from this network'],
+  [/ECONNRESET|socket hang up|closed by remote|Connection lost/i, 'The server closed the connection']
+]
+
+/** One plain sentence for a failed connection, naming what was being reached. */
+export function connectionError(err: unknown, target: string): string {
+  const plain = friendlyError(err)
+  const raw = err instanceof Error ? err.message : String(err)
+  const known = CONNECTION_PATTERNS.find(([re]) => re.test(raw))?.[1]
+  const where = target ? ` (${target})` : ''
+  return known ? `Could not connect${where}: ${known}.` : `Could not connect${where}: ${plain}`
+}
 
 type ConnectionType = 'sftp' | 's3' | 'smb'
 
@@ -86,6 +118,11 @@ export function NetworkConnections({ onClose, onConnected }: NetworkConnectionsP
   }, [resetForm])
 
   const handleConnect = useCallback(async () => {
+    const portNumber = parsePort(port)
+    if (addingType === 'sftp' && portNumber === null) {
+      setError(`"${port.trim()}" is not a port — enter a number from 1 to 65535, or leave it empty for 22.`)
+      return
+    }
     setConnecting(true)
     setError(null)
     try {
@@ -95,7 +132,7 @@ export function NetworkConnections({ onClose, onConnected }: NetworkConnectionsP
 
       switch (addingType) {
         case 'sftp':
-          connId = await window.api.util.sftpConnect(host, parseInt(port) || 22, username, password || undefined)
+          connId = await window.api.util.sftpConnect(host.trim(), portNumber ?? 22, username, password || undefined)
           locationId = `${connId}::/`
           break
         case 's3':
@@ -135,7 +172,7 @@ export function NetworkConnections({ onClose, onConnected }: NetworkConnectionsP
       await loadConnections()
       onConnected(pluginId, locationId)
     } catch (err) {
-      setError(String(err))
+      setError(connectionError(err, addingType === 's3' ? bucket : host))
     }
     setConnecting(false)
   }, [addingType, host, port, share, username, password, domain, label, bucket, region, accessKeyId, secretAccessKey, saveConnection, savedSmb, loadConnections, onConnected])
@@ -178,7 +215,7 @@ export function NetworkConnections({ onClose, onConnected }: NetworkConnectionsP
       await loadConnections()
       onConnected('smb', locationId)
     } catch (err) {
-      setError(String(err))
+      setError(connectionError(err, conn.host))
     }
     setConnecting(false)
   }, [loadConnections, onConnected])
@@ -192,19 +229,25 @@ export function NetworkConnections({ onClose, onConnected }: NetworkConnectionsP
     : false
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLInputElement>): void => {
-    if (e.key === 'Enter' && canConnect) handleConnect()
-    if (e.key === 'Escape') {
-      if (addingType) setAddingType(null)
-      else onClose()
-    }
+    if (e.key === 'Enter' && canConnect && !connecting) handleConnect()
   }
+
+  // Esc is one step back: out of the "new connection" form first, then out of
+  // the dialog. It goes through the overlay stack like every other dialog, so
+  // it works wherever the focus is (it used to work only inside a text field).
+  const escape = useCallback(() => {
+    if (addingType) {
+      setAddingType(null)
+      setError(null)
+    } else onClose()
+  }, [addingType, onClose])
 
   return (
     <Modal
-      onClose={onClose}
+      id="network-connections"
+      onClose={escape}
       title="Network Connections"
       width={520}
-      closeOnEscape={false}
       dialogStyle={{ maxHeight: '80vh', display: 'flex', flexDirection: 'column' }}
       bodyStyle={{ flex: 1, overflowY: 'auto' }}
       footer={<button className={`${styles.btn} ${styles.btnSecondary}`} onClick={onClose}>Close</button>}
@@ -271,7 +314,7 @@ export function NetworkConnections({ onClose, onConnected }: NetworkConnectionsP
           <div className={styles.ncHeading}>
             New {pluginLabel(addingType)} Connection
           </div>
-          <div className={styles.ncFields}>
+          <div className={styles.ncFields} spellCheck={false}>
             {addingType === 'sftp' && (
               <>
                 <FormRow label="Host:" value={host} onChange={setHost} onKeyDown={onKeyDown} autoFocus placeholder="hostname or IP" />
@@ -303,7 +346,7 @@ export function NetworkConnections({ onClose, onConnected }: NetworkConnectionsP
                 </div>
               </>
             )}
-            {error && <div className={styles.ncError}>{error}</div>}
+            {error && <div className={styles.ncError} role="alert">{error}</div>}
             <div className={styles.ncActions}>
               <button className={`${styles.btn} ${styles.btnSecondary}`} onClick={() => setAddingType(null)}>Back</button>
               <button
@@ -318,6 +361,7 @@ export function NetworkConnections({ onClose, onConnected }: NetworkConnectionsP
         </div>
       ) : (
         <div className={styles.ncForm}>
+          {error && <div className={styles.ncError} role="alert">{error}</div>}
           <div className={styles.ncHeading}>Add Connection</div>
           <div className={styles.ncAddRow}>
             <button className={`${styles.btn} ${styles.btnSecondary}`} onClick={() => handleAdd('smb')}>+ SMB / Samba</button>

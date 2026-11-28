@@ -95,8 +95,23 @@
   /* Taller, wider hit target than the glyphs themselves */
   padding: var(--space-2) var(--space-2);
   border-radius: var(--radius-xs);
-  flex-shrink: 0;
+  /*
+   * Long paths: the PARENT folders give up their width first (each one
+   * ellipsizes, the longest the most). When even that is not enough the bar
+   * overflows and AddressBar keeps it scrolled to the end, so the start of the
+   * path is what gets trimmed. The current folder never shrinks (below).
+   */
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   transition: background var(--dur-fast) ease, color var(--dur-fast) ease;
+}
+
+/* The folder just above the current one is the most useful parent: it
+   gives up its width last. (DOM order: …, parent, separator, current.) */
+.addressSegment:nth-last-child(3) {
+  flex-shrink: 0.2;
 }
 
 .addressSegment:hover {
@@ -105,12 +120,16 @@
   text-decoration: none;
 }
 
-/* The folder you are in: emphasised, and it is the one that may truncate. */
+/*
+ * The folder you are in: emphasised, and ALWAYS shown in full — it never
+ * shrinks to make room for its parents. Only a single name wider than the
+ * whole bar is ellipsized (max-width), and then it alone fills the bar.
+ */
 .addressSegmentCurrent {
   color: var(--text-primary);
   font-weight: var(--font-weight-semibold);
-  flex-shrink: 1;
-  min-width: 0;
+  flex-shrink: 0;
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -128,6 +147,7 @@
 }
 
 .addressSep {
+  flex-shrink: 0;
   color: var(--text-muted);
   font-size: inherit;
   line-height: 1;
@@ -359,4 +379,44 @@
 
 .infoDiskBarFillError {
   background: var(--bar-fill-error);
+}
+
+/* Address bar edit: a path that could not be opened keeps the edit open. */
+.addressInput.addressInputInvalid {
+  border-color: var(--danger);
+  box-shadow: none;
+  flex: 1;
+  min-width: 80px;
+  width: auto;
+}
+
+.addressError {
+  flex-shrink: 0;
+  max-width: 55%;
+  margin-left: var(--space-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--danger);
+  font-family: var(--font-ui);
+  font-size: var(--font-size-tiny);
+}
+
+/* Status bar: one line at any panel width — the counts ellipsize, the
+   selection pill and the disk gauge never wrap under each other. */
+.statusBar {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.statusBar > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.statusBar .diskSpace,
+.statusBar .statusSelected {
+  flex-shrink: 0;
 }

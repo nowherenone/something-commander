@@ -26,8 +26,18 @@ interface UtilAPI {
   runCommand(
     command: string,
     cwd: string,
-    shell?: string
-  ): Promise<{ stdout: string; stderr: string; code: number }>
+    shell?: string,
+    runId?: string
+  ): Promise<{
+    stdout: string
+    stderr: string
+    code: number
+    cancelled?: boolean
+    signal?: string
+    truncated?: boolean
+    spawnError?: string
+  }>
+  cancelCommand(runId: string): Promise<boolean>
   readFileContent(
     filePath: string,
     maxBytes?: number
@@ -42,8 +52,12 @@ interface UtilAPI {
     rootPath: string,
     pattern: string,
     contentPattern: string,
-    maxResults?: number
+    maxResults?: number,
+    searchId?: string
   ): Promise<Array<{ path: string; name: string; isDirectory: boolean; size: number }>>
+  cancelSearch(searchId: string): Promise<boolean>
+  notifyEntrySaved(pluginId: string, entryId: string): void
+  onEntrySaved(callback: (pluginId: string, entryId: string) => void): () => void
   copySingleFile(sourcePath: string, destPath: string, isDirectory: boolean): Promise<{ success: boolean; error?: string }>
   moveSingleFile(sourcePath: string, destPath: string, isDirectory: boolean): Promise<{ success: boolean; error?: string }>
   deleteSingle(targetPath: string): Promise<{ success: boolean; error?: string }>
@@ -114,6 +128,8 @@ interface UtilAPI {
   ): Promise<Array<{ sourcePath: string; destPath: string; size: number; isDirectory: boolean; relativePath: string; isSymlink?: boolean }>>
   startNativeDrag(filePaths: string[]): void
   onDrivesChanged(callback: () => void): () => void
+  watchDirectories(dirs: string[]): void
+  onDirectoryChanged(callback: (dir: string) => void): () => void
 }
 
 interface StoreAPI {
@@ -134,11 +150,22 @@ interface UpdateAPI {
   setAutoDownload(enabled: boolean): void
 }
 
+interface AppLifecycleAPI {
+  /**
+   * Register the handler the main process calls just before the main window
+   * closes (it waits for the returned promise, with a timeout). Returns an
+   * unsubscribe.
+   */
+  onFlushState(flush: () => Promise<void> | void): () => void
+}
+
 interface SomethingCommanderAPI {
   plugins: PluginsAPI
   util: UtilAPI
   store: StoreAPI
   update: UpdateAPI
+  /** Optional so test doubles without it keep type-checking at call sites. */
+  app?: AppLifecycleAPI
 }
 
 declare global {

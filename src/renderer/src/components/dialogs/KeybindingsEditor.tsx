@@ -30,6 +30,8 @@ export function KeybindingsEditor(): React.JSX.Element {
   const [capturing, setCapturing] = useState<number | null>(null)
   const [filter, setFilter] = useState('')
   const [rejected, setRejected] = useState<string | null>(null)
+  // Reset wipes every custom shortcut: it takes a second, explicit click.
+  const [confirmReset, setConfirmReset] = useState(false)
 
   useEffect(() => {
     if (capturing === null) return
@@ -88,14 +90,24 @@ export function KeybindingsEditor(): React.JSX.Element {
           className={`${dialogStyles.settingsInput} ${styles.kbFilter}`}
           value={filter}
           onChange={(e) => setFilter(e.target.value)}
+          spellCheck={false}
           placeholder="Filter by command or key"
           aria-label="Filter shortcuts"
         />
         <button
           className={`${dialogStyles.btn} ${dialogStyles.btnSecondary}`}
-          onClick={resetBindings}
+          data-testid="kb-reset-all"
+          onBlur={() => setConfirmReset(false)}
+          onClick={() => {
+            if (!confirmReset) {
+              setConfirmReset(true)
+              return
+            }
+            resetBindings()
+            setConfirmReset(false)
+          }}
         >
-          Reset all
+          {confirmReset ? 'Click again to reset' : 'Reset all'}
         </button>
       </div>
       <div className={styles.kbScroll}>

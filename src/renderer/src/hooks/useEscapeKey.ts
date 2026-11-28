@@ -5,9 +5,11 @@ interface UseEscapeKeyOptions {
 }
 
 /**
- * useEscapeKey - shared Escape handler with sensible focus behavior.
- * - Always listens at window level (capture phase by default).
- * - If an input/textarea is focused, first Escape blurs it; second Escape fires the handler.
+ * useEscapeKey - shared Escape handler.
+ * - Listens at window level (capture phase by default).
+ * - ONE press always runs the handler, whatever has focus. (It used to spend
+ *   the first press on silently blurring a focused text field: "Esc close"
+ *   then needed two presses and left the editor unable to type or save.)
  * - Prevents default + stops propagation to avoid fights between handlers.
  */
 export function useEscapeKey(
@@ -17,34 +19,8 @@ export function useEscapeKey(
   const { capture = true } = options
 
   useEffect(() => {
-    let inputWasFocused = false
-
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return
-
-      const active = document.activeElement
-      const isInput =
-        active instanceof HTMLInputElement ||
-        active instanceof HTMLTextAreaElement ||
-        (active as HTMLElement)?.isContentEditable
-
-      if (isInput) {
-        if (!inputWasFocused) {
-          // First press: just blur the input, don't close yet
-          ;(active as HTMLElement).blur()
-          inputWasFocused = true
-          e.preventDefault()
-          e.stopPropagation()
-          // Reset flag after a tick in case user presses again quickly
-          setTimeout(() => {
-            inputWasFocused = false
-          }, 150)
-          return
-        }
-        // Second press (or already blurred): let handler run
-        inputWasFocused = false
-      }
-
+    const onKeyDown = (e: KeyboardEvent): void => {
+      if (e.key !== 'Escape' || e.isComposing) return
       e.preventDefault()
       e.stopPropagation()
       handler()

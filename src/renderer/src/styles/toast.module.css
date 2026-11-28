@@ -14,6 +14,25 @@
   max-width: min(360px, calc(100vw - 20px));
 }
 
+/* The command line sits between the status bars and the key bar: lift the
+   stack so it still clears the panels' free-space readout. */
+:global(body:has([data-command-line])) .container {
+  bottom: calc(
+    var(--fnbar-height) + var(--commandline-height) + var(--statusbar-height) + var(--space-4)
+  );
+}
+
+/* While a dialog is open its buttons live bottom-right, exactly where toasts
+   normally stack. Dock them in the bottom-left corner instead, below the
+   dialog, so a toast can never sit on Cancel / OK / Done. (Listed after the
+   command-line rule: with both true, the dialog placement wins.) */
+:global(body:has([aria-modal='true'])) .container {
+  right: auto;
+  left: var(--space-5);
+  bottom: var(--space-3);
+  align-items: flex-start;
+}
+
 .toast {
   display: flex;
   align-items: center;

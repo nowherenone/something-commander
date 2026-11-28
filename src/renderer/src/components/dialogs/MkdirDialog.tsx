@@ -54,6 +54,12 @@ export function MkdirDialog({
         value={name}
         onChange={(e) => setName(e.target.value)}
         onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === 'Escape') {
+            // The dialog unmounts on these keys; without this the window
+            // handler then sees them too and opens the row under the cursor.
+            e.preventDefault()
+            e.stopPropagation()
+          }
           if (e.key === 'Enter') submit()
           if (e.key === 'Escape') onClose()
         }}

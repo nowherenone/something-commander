@@ -35,6 +35,33 @@ export function getArchiveExtension(filePath: string): string {
   return simple
 }
 
+/** Archive types people expect to enter with Enter but no driver can read. */
+const UNSUPPORTED_ARCHIVES: Record<string, string> = {
+  '.rar': 'RAR', '.cab': 'CAB', '.iso': 'ISO', '.arj': 'ARJ', '.lzh': 'LZH', '.lha': 'LZH',
+  '.ace': 'ACE', '.zst': 'Zstandard', '.tar.zst': 'Zstandard', '.tar.lz4': 'LZ4',
+  '.gz': 'Gzip', '.bz2': 'Bzip2', '.xz': 'XZ', '.z': 'Compress', '.cpio': 'CPIO',
+  '.deb': 'DEB', '.rpm': 'RPM', '.dmg': 'DMG', '.wim': 'WIM'
+}
+
+/**
+ * "RAR", "ISO"… when `filePath` looks like an archive this app has no driver
+ * for; null for supported archives and for ordinary files. `supported` are
+ * the extensions the registered drivers handle.
+ */
+export function unsupportedArchiveKind(
+  filePath: string,
+  supported: ReadonlySet<string> = SUPPORTED_BY_DEFAULT
+): string | null {
+  const ext = getArchiveExtension(filePath)
+  if (supported.has(ext)) return null
+  return UNSUPPORTED_ARCHIVES[ext] ?? null
+}
+
+/** Extensions the built-in drivers read (zip, tar family, 7z). */
+const SUPPORTED_BY_DEFAULT: ReadonlySet<string> = new Set([
+  '.zip', '.jar', '.tar', '.tar.gz', '.tar.bz2', '.tar.xz', '.7z'
+])
+
 // ─── Location parsing ──────────────────────────────────────────────────────────
 
 /**

@@ -454,6 +454,17 @@ export class ZipDriver implements ArchiveDriver {
     )
   }
 
+  async addDirectory(archivePath: string, dirPath: string): Promise<void> {
+    const fileName = dirPath.replace(/\\/g, '/').replace(/\/+$/, '') + '/'
+    await rebuildZip(archivePath, (entries) => {
+      if (entries.some((e) => e.fileName === fileName)) return entries
+      return [
+        ...entries,
+        { fileName, uncompressedSize: 0, lastModDate: new Date(), isDirectory: true, data: null }
+      ]
+    })
+  }
+
   async addFromStream(
     archivePath: string,
     entryPath: string,

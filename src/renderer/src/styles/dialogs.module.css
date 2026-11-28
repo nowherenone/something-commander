@@ -822,3 +822,37 @@
   font-size: var(--font-size-tiny);
   font-variant-numeric: tabular-nums;
 }
+
+/* Confirm dialog item list: icon and name on one line, long names scroll. */
+.confirmList > div {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  white-space: nowrap;
+}
+
+/* ── Search dialog: keyboard-walkable results ── */
+.searchResults:focus {
+  outline: none;
+}
+
+.searchResults:focus-visible {
+  box-shadow: inset 0 0 0 var(--border-width) var(--border-focus);
+}
+
+.dataTable tr.searchRowActive td,
+.dataTable tr.searchRowActive:hover td {
+  background: var(--accent-tint);
+}
+
+/* Long paths are cut on the LEFT: the end (the folder the file is in) stays. */
+.dataTable td.searchPath {
+  max-width: 0;
+  width: 55%;
+  direction: rtl;
+  text-align: left;
+}
+
+.searchNotice {
+  color: var(--text-secondary);
+}

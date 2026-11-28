@@ -1,5 +1,6 @@
 import { useAppStore, type PanelId, type PanelViewMode } from './app-store'
-import { usePanelStore, parentOffset } from './panel-store'
+import { usePanelStore, parentOffset, nearestExistingLocalDir } from './panel-store'
+import { showToast } from '../components/layout/Toast'
 import type { SortField } from '../utils/sort'
 
 /**
@@ -21,6 +22,12 @@ interface SavedTab {
   pluginId: string
   locationId: string | null
   cursorIndex: number
+  /**
+   * Name of the row under the cursor. Restoring by name keeps the cursor on
+   * the same file when the folder gained or lost files while the app was
+   * closed; cursorIndex is the fallback (and covers older layouts).
+   */
+  cursorName?: string | null
   sortField: SortField
   sortDirection: 'asc' | 'desc'
 }
@@ -34,6 +41,8 @@ export interface SavedLayout {
   splitRatio: number
   leftViewMode: PanelViewMode
   rightViewMode: PanelViewMode
+  /** Which panel had the keyboard. Absent in layouts saved before this existed. */
+  activePanel?: PanelId
   panels: Record<PanelId, SavedPanel>
 }
 
@@ -66,6 +75,7 @@ function sanitizeLayout(raw: unknown): SavedLayout | null {
     splitRatio: typeof l.splitRatio === 'number' ? Math.min(0.85, Math.max(0.15, l.splitRatio)) : 0.5,
     leftViewMode: isPanelViewMode(l.leftViewMode) ? l.leftViewMode : 'brief',
     rightViewMode: isPanelViewMode(l.rightViewMode) ? l.rightViewMode : 'brief',
+    activePanel: l.activePanel === 'right' ? 'right' : 'left',
     panels: { left, right }
   }
 }
@@ -80,6 +90,7 @@ function captureLayout(): SavedLayout {
         pluginId: t.pluginId,
         locationId: t.locationId,
         cursorIndex: t.cursorIndex,
+        cursorName: t.entries[t.cursorIndex - parentOffset(t)]?.name ?? null,
         sortField: t.sortConfig.field,
         sortDirection: t.sortConfig.direction
       })),
@@ -93,29 +104,67 @@ function captureLayout(): SavedLayout {
     splitRatio: app.splitRatio,
     leftViewMode: app.leftViewMode,
     rightViewMode: app.rightViewMode,
+    activePanel: app.activePanel,
     panels: { left: capturePanel('left'), right: capturePanel('right') }
+  }
+}
+
+/** Debounce for live saves. */
+export const LAYOUT_SAVE_DELAY_MS = 600
+
+let saveTimer: ReturnType<typeof setTimeout> | null = null
+
+/**
+ * Write the layout NOW, cancelling a pending debounced save. Called when the
+ * window is about to close: what is on screen at quit is what comes back.
+ * Store writes are async IPC — the returned promise resolves once the main
+ * process has written the file (the close handshake waits for it). Skipped
+ * while a restore is still running: a half-restored layout must not
+ * overwrite the saved one.
+ */
+export function flushLayout(): Promise<void> {
+  if (saveTimer) {
+    clearTimeout(saveTimer)
+    saveTimer = null
+  }
+  if (restoringDepth > 0) return Promise.resolve()
+  try {
+    return Promise.resolve(window.api.store.set(LAYOUT_KEY, captureLayout())).catch(() => undefined)
+  } catch {
+    return Promise.resolve()
   }
 }
 
 /**
  * Live-save the layout on every panel/app change (debounced — dragging the
- * splitter or walking the cursor fires hundreds of updates).
+ * splitter or walking the cursor fires hundreds of updates), and flush it
+ * when the window closes: on the main process's close handshake (it waits
+ * for the write) and, best effort, on beforeunload.
  */
 export function initLayoutPersistence(): () => void {
-  let timer: ReturnType<typeof setTimeout> | null = null
   const schedule = (): void => {
     if (restoringDepth > 0) return
-    if (timer) clearTimeout(timer)
-    timer = setTimeout(() => {
+    if (saveTimer) clearTimeout(saveTimer)
+    saveTimer = setTimeout(() => {
+      saveTimer = null
       void window.api.store.set(LAYOUT_KEY, captureLayout())
-    }, 600)
+    }, LAYOUT_SAVE_DELAY_MS)
   }
   const unsubPanel = usePanelStore.subscribe(schedule)
   const unsubApp = useAppStore.subscribe(schedule)
+  const unsubFlush = window.api.app?.onFlushState?.(flushLayout)
+  const onBeforeUnload = (): void => {
+    // Only when a save is still pending: nothing to lose otherwise.
+    if (saveTimer) void flushLayout()
+  }
+  window.addEventListener('beforeunload', onBeforeUnload)
   return () => {
     unsubPanel()
     unsubApp()
-    if (timer) clearTimeout(timer)
+    unsubFlush?.()
+    window.removeEventListener('beforeunload', onBeforeUnload)
+    // Tearing down must not drop a change still waiting for its save.
+    if (saveTimer) void flushLayout()
   }
 }
 
@@ -130,17 +179,78 @@ export async function navigateHome(panelId: PanelId): Promise<void> {
   await usePanelStore.getState().navigateWithPlugin(panelId, 'local-filesystem', home)
 }
 
-/** Restore one panel's tabs from the saved layout. Returns true when restored. */
-async function restoreSavedPanel(panelId: PanelId, saved: SavedPanel): Promise<boolean> {
-  const store = usePanelStore.getState()
-  const tabIds: string[] = [store.getActiveTab(panelId).id]
+/** Whether the panel's active tab is showing `locationId` on `pluginId`. */
+function showsLocation(panelId: PanelId, tabId: string, pluginId: string, locationId: string | null): boolean {
+  const tab = usePanelStore.getState().getActiveTab(panelId)
+  return tab.id === tabId && tab.pluginId === pluginId && tab.locationId === locationId
+}
 
+/**
+ * Open a saved tab's location in the panel's active tab. A folder that is gone
+ * falls back to its nearest surviving parent, then $HOME, then the Filesystems
+ * page — a tab never stays blank. Returns the path that could not be opened,
+ * or null when the saved location itself loaded.
+ */
+async function openSavedLocation(panelId: PanelId, tabId: string, saved: SavedTab): Promise<string | null> {
+  const store = (): ReturnType<typeof usePanelStore.getState> => usePanelStore.getState()
+  const quiet = { silent: true } as const
+
+  let alive = true
+  if (saved.locationId !== null) {
+    try {
+      alive = await window.api.plugins.exists(saved.pluginId, saved.locationId)
+    } catch {
+      alive = false
+    }
+  }
+  if (alive) {
+    await store().navigateWithPlugin(panelId, saved.pluginId, saved.locationId, quiet)
+    if (showsLocation(panelId, tabId, saved.pluginId, saved.locationId)) return null
+  }
+
+  // Dead location (deleted folder, unplugged drive, disconnected host).
+  if (saved.pluginId === 'local-filesystem' && saved.locationId) {
+    const parent = await nearestExistingLocalDir(saved.locationId)
+    if (parent && parent !== saved.locationId) {
+      await store().navigateWithPlugin(panelId, 'local-filesystem', parent, quiet)
+      if (showsLocation(panelId, tabId, 'local-filesystem', parent)) return saved.locationId
+    }
+  }
+  let home: string | null = null
+  try {
+    home = await window.api.util.getHomeDir()
+  } catch {
+    home = null
+  }
+  if (home) {
+    await store().navigateWithPlugin(panelId, 'local-filesystem', home, quiet)
+    if (showsLocation(panelId, tabId, 'local-filesystem', home)) return saved.locationId
+  }
+  await store().navigateWithPlugin(panelId, 'local-filesystem', null, quiet)
+  return saved.locationId
+}
+
+/**
+ * Restore one panel's tabs from the saved layout. Safe to run more than once:
+ * the panel always ends with exactly the saved tabs (React StrictMode mounts
+ * every panel twice in development, which used to add phantom tabs).
+ */
+async function restoreSavedPanel(panelId: PanelId, saved: SavedPanel): Promise<void> {
+  // Start from a single tab, whatever an earlier run left behind.
+  const before = usePanelStore.getState()[panelId]
+  const keep = before.tabs[0]
+  for (const t of before.tabs) {
+    if (t.id !== keep.id) usePanelStore.getState().closeTab(panelId, t.id)
+  }
+  usePanelStore.getState().switchTab(panelId, keep.id)
+
+  const tabIds: string[] = [keep.id]
   for (let i = 1; i < saved.tabs.length; i++) {
-    store.addTab(panelId)
+    usePanelStore.getState().addTab(panelId)
     tabIds.push(usePanelStore.getState().getActiveTab(panelId).id)
   }
 
-  let firstTabFailed = false
+  const missing: string[] = []
   for (let i = 0; i < tabIds.length; i++) {
     const t = saved.tabs[i]
     usePanelStore.getState().switchTab(panelId, tabIds[i])
@@ -150,33 +260,23 @@ async function restoreSavedPanel(panelId: PanelId, saved: SavedPanel): Promise<b
       usePanelStore.getState().setSort(panelId, { field: t.sortField, direction: t.sortDirection })
     }
 
-    // Skip dead locations quietly (deleted folder, disconnected host) rather
-    // than booting into error toasts. exists() stats on plugins without it.
-    let alive = true
-    if (t.locationId !== null) {
-      try {
-        alive = await window.api.plugins.exists(t.pluginId, t.locationId)
-      } catch {
-        alive = false
-      }
-    }
-
-    if (!alive) {
-      if (i === 0) {
-        firstTabFailed = true
-        continue // fall back below; keep later tabs working
-      }
-      usePanelStore.getState().closeTab(panelId, tabIds[i])
+    const lost = await openSavedLocation(panelId, tabIds[i], t)
+    if (lost !== null) {
+      missing.push(lost)
       continue
     }
 
-    await usePanelStore.getState().navigateWithPlugin(panelId, t.pluginId, t.locationId)
-
-    // Restore the cursor onto the reloaded listing (clamped to what loaded).
+    // Restore the cursor onto the reloaded listing: on the same file by name,
+    // else at the saved row (clamped to what loaded).
     const tab = usePanelStore.getState().getActiveTab(panelId)
     if (tab.id === tabIds[i]) {
-      const maxIdx = tab.entries.length - 1 + parentOffset(tab)
-      usePanelStore.getState().setCursor(panelId, Math.min(Math.max(0, t.cursorIndex), Math.max(0, maxIdx)))
+      const byName = t.cursorName ? tab.entries.findIndex((e) => e.name === t.cursorName) : -1
+      if (byName >= 0) {
+        usePanelStore.getState().setCursor(panelId, byName + parentOffset(tab))
+      } else {
+        const maxIdx = tab.entries.length - 1 + parentOffset(tab)
+        usePanelStore.getState().setCursor(panelId, Math.min(Math.max(0, Number(t.cursorIndex) || 0), Math.max(0, maxIdx)))
+      }
     }
   }
 
@@ -185,15 +285,34 @@ async function restoreSavedPanel(panelId: PanelId, saved: SavedPanel): Promise<b
     const idx = Math.min(Math.max(0, saved.activeTabIndex), finalTabs.length - 1)
     usePanelStore.getState().switchTab(panelId, finalTabs[idx].id)
   }
-  return !firstTabFailed
+
+  if (missing.length === 1) {
+    showToast(`Folder no longer exists: ${missing[0]} — opened the nearest folder instead`)
+  } else if (missing.length > 1) {
+    showToast(`${missing.length} saved folders no longer exist — opened the nearest folders instead`)
+  }
 }
+
+/** One restore per panel at a time: a second call joins the first. */
+const restoresInFlight = new Map<PanelId, Promise<void>>()
 
 /**
  * Restore one panel at boot: saved layout → legacy single-location blob →
- * HOME landing (F-12). Called from FilePanel's mount effect (one call per
- * panel), replacing the old panel-{id}-state-only restore.
+ * HOME landing (F-12). Called from FilePanel's mount effect. Idempotent: a
+ * second call while the first is still running (StrictMode's double mount)
+ * shares its result instead of restoring again.
  */
-export async function restorePanelLocation(panelId: PanelId): Promise<void> {
+export function restorePanelLocation(panelId: PanelId): Promise<void> {
+  const running = restoresInFlight.get(panelId)
+  if (running) return running
+  const run = restorePanelLocationOnce(panelId).finally(() => {
+    restoresInFlight.delete(panelId)
+  })
+  restoresInFlight.set(panelId, run)
+  return run
+}
+
+async function restorePanelLocationOnce(panelId: PanelId): Promise<void> {
   restoringDepth++
   try {
     const [layoutRaw, legacyState, legacyLocation] = await Promise.all([
@@ -203,7 +322,8 @@ export async function restorePanelLocation(panelId: PanelId): Promise<void> {
     ])
 
     const layout = sanitizeLayout(layoutRaw)
-    if (layout && (await restoreSavedPanel(panelId, layout.panels[panelId]))) {
+    if (layout) {
+      await restoreSavedPanel(panelId, layout.panels[panelId])
       return
     }
 
@@ -213,7 +333,15 @@ export async function restorePanelLocation(panelId: PanelId): Promise<void> {
     const pluginId = state?.pluginId || 'local-filesystem'
     const locationId = state?.locationId || (legacyLocation as string | null) || null
     if (locationId) {
-      await usePanelStore.getState().navigateWithPlugin(panelId, pluginId, locationId)
+      const tabId = usePanelStore.getState().getActiveTab(panelId).id
+      const lost = await openSavedLocation(panelId, tabId, {
+        pluginId,
+        locationId,
+        cursorIndex: 0,
+        sortField: 'name',
+        sortDirection: 'asc'
+      })
+      if (lost !== null) showToast(`Folder no longer exists: ${lost} — opened the nearest folder instead`)
     } else {
       await navigateHome(panelId)
     }
@@ -232,7 +360,10 @@ export async function restoreLayoutChrome(): Promise<boolean> {
   if (!layout) return false
   const app = useAppStore.getState()
   app.setSplitRatio(layout.splitRatio)
-  app.setViewMode('left', layout.leftViewMode)
-  app.setViewMode('right', layout.rightViewMode)
+  // Quick view is a momentary mode of the *other* panel; a relaunch starts
+  // with both lists on screen.
+  app.setViewMode('left', layout.leftViewMode === 'quickview' ? 'brief' : layout.leftViewMode)
+  app.setViewMode('right', layout.rightViewMode === 'quickview' ? 'brief' : layout.rightViewMode)
+  if (layout.activePanel) app.setActivePanel(layout.activePanel)
   return true
 }

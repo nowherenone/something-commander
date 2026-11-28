@@ -6,6 +6,9 @@ import * as path from 'path'
 import { exec, spawn } from 'child_process'
 import { IPC_CHANNELS } from '@shared/types/ipc-channels'
 import { pluginManager } from '../plugins/plugin-manager'
+import { DirWatcher } from './dir-watch'
+import { cancelAllCommands, cancelCommand, runCommand } from './command-runner'
+import { unsupportedArchiveKind } from '../plugins/archive/utils'
 
 let dragIconCache: Electron.NativeImage | null = null
 
@@ -23,7 +26,16 @@ function getDragIcon(): Electron.NativeImage {
 /** System-level handlers: open, context menus, disk space, shell commands, drag. */
 export function registerSystemIPC(): void {
   ipcMain.handle(IPC_CHANNELS.OPEN_FILE, async (_event, filePath: string) => {
-    return shell.openPath(filePath) // empty string = success, otherwise error message
+    // empty string = success, otherwise a message for the user
+    const failure = await shell.openPath(filePath)
+    const kind = unsupportedArchiveKind(filePath)
+    if (kind) {
+      // An archive this app cannot browse: say so instead of doing nothing visible.
+      return failure
+        ? `${kind} archives are not supported, and no application is set up to open them.`
+        : `${kind} archives are not supported here — opened with the system application instead.`
+    }
+    return failure
   })
 
   ipcMain.handle(IPC_CHANNELS.SHOW_FILE_PROPERTIES, async (_event, filePath: string) => {
@@ -132,26 +144,24 @@ export function registerSystemIPC(): void {
     }
   })
 
+  // Command line: no time limit, stdin closed, cancellable (see command-runner).
   ipcMain.handle(
     IPC_CHANNELS.RUN_COMMAND,
-    (_event, command: string, cwd: string, shellOverride?: string) => {
-      return new Promise<{ stdout: string; stderr: string; code: number }>((resolve) => {
-        const opts = {
-          cwd,
-          shell: shellOverride || (process.platform === 'win32' ? 'powershell.exe' : '/bin/bash'),
-          timeout: 30000,
-          maxBuffer: 1024 * 1024
-        }
-        exec(command, opts, (error, stdout, stderr) => {
-          resolve({
-            stdout: stdout || '',
-            stderr: stderr || '',
-            code: error ? (error as { code?: number }).code || 1 : 0
-          })
-        })
-      })
-    }
+    (_event, command: string, cwd: string, shellOverride?: string, runId?: string) =>
+      runCommand(command, { cwd, shell: shellOverride || undefined, runId })
   )
+  ipcMain.handle(IPC_CHANNELS.CANCEL_COMMAND, (_event, runId: string) => cancelCommand(runId))
+  app.once('before-quit', cancelAllCommands)
+
+  // A viewer/editor window saved a file: tell the other windows so a panel
+  // showing that archive (which no folder watcher covers) can reread it.
+  ipcMain.on(IPC_CHANNELS.ENTRY_SAVED, (event, pluginId: string, entryId: string) => {
+    if (typeof pluginId !== 'string' || typeof entryId !== 'string') return
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (win.isDestroyed() || win.webContents.id === event.sender.id) continue
+      win.webContents.send(IPC_CHANNELS.ENTRY_SAVED, pluginId, entryId)
+    }
+  })
 
   ipcMain.on(IPC_CHANNELS.NATIVE_DRAG_START, (event, filePaths: string[]) => {
     const paths = localDragPaths(filePaths)
@@ -167,6 +177,25 @@ export function registerSystemIPC(): void {
   })
 
   setupDriveWatchers()
+
+  // One watcher set per window: the renderer sends the folders its panels show.
+  const dirWatchers = new Map<number, DirWatcher>()
+  ipcMain.on(IPC_CHANNELS.WATCH_DIRS, (event, dirs: string[]) => {
+    const sender = event.sender
+    let watcher = dirWatchers.get(sender.id)
+    if (!watcher) {
+      watcher = new DirWatcher((dir) => {
+        if (!sender.isDestroyed()) sender.send(IPC_CHANNELS.DIR_CHANGED, dir)
+      })
+      dirWatchers.set(sender.id, watcher)
+      const id = sender.id
+      sender.once('destroyed', () => {
+        dirWatchers.get(id)?.close()
+        dirWatchers.delete(id)
+      })
+    }
+    watcher.setWatched(Array.isArray(dirs) ? dirs.filter((d) => typeof d === 'string') : [])
+  })
 }
 
 function localDragPaths(filePaths: string[]): string[] {

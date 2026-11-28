@@ -4,7 +4,8 @@
  */
 export function getExtension(name: string): string {
   const dot = name.lastIndexOf('.')
-  return dot >= 0 ? name.slice(dot).toLowerCase() : ''
+  // ".bashrc" is a name, not an extension (same rule as the list's Ext column).
+  return dot > 0 ? name.slice(dot).toLowerCase() : ''
 }
 
 /**
@@ -183,4 +184,155 @@ export function suggestCopyName(name: string): string {
   const dot = name.lastIndexOf('.')
   if (dot > 0) return `${name.slice(0, dot)} (copy)${name.slice(dot)}`
   return `${name} (copy)`
+}
+
+// ── Copy / move destination typed by the user ──────────────────────────────
+
+/** How a typed destination is anchored. */
+export type DestInputKind = 'empty' | 'absolute' | 'home' | 'bare' | 'relative'
+
+/**
+ * Classify what was typed into the copy/move "To" field.
+ *  - absolute: `/x`, `C:\x`, `\\server\share`, or a plugin id (`conn::/x`, `sftp://…`)
+ *  - home:     `~` or `~/x`
+ *  - bare:     a single name with no separator (`notes.txt`)
+ *  - relative: anything else (`sub/a.txt`, `../x`, `./y`)
+ */
+export function classifyDestInput(input: string): DestInputKind {
+  const raw = input.trim()
+  if (!raw) return 'empty'
+  if (raw === '~' || /^~[/\\]/.test(raw)) return 'home'
+  if (/^[/\\]/.test(raw) || /^[A-Za-z]:([/\\]|$)/.test(raw)) return 'absolute'
+  if (raw.includes('::') || raw.includes('://')) return 'absolute'
+  if (raw === '.' || raw === '..') return 'relative'
+  if (!/[/\\]/.test(raw)) return 'bare'
+  return 'relative'
+}
+
+/**
+ * Resolve `rel` against the plain filesystem path `base`, collapsing `.` and
+ * `..` (never above the root). Keeps the separator style of `base`.
+ * `('/a/b', '../c/d.txt')` → `/a/c/d.txt`; `('C:\\a', 'x\\y')` → `C:\a\x\y`.
+ */
+export function resolveRelativePath(base: string, rel: string): string {
+  const win = /^[A-Za-z]:/.test(base) || (base.includes('\\') && !base.includes('/'))
+  const sep = win ? '\\' : '/'
+  let root = ''
+  let rest = base
+  const drive = /^[A-Za-z]:/.exec(base)
+  if (drive) {
+    root = drive[0] + sep
+    rest = base.slice(2)
+  } else if (/^[/\\]/.test(base)) {
+    root = sep
+  }
+  const out: string[] = rest.split(/[/\\]+/).filter((s) => s !== '')
+  for (const seg of rel.split(/[/\\]+/)) {
+    if (seg === '' || seg === '.') continue
+    if (seg === '..') out.pop()
+    else out.push(seg)
+  }
+  return root + out.join(sep)
+}
+
+export interface DestInputContext {
+  /** Folder shown in the SOURCE panel (location id) and its plugin. */
+  sourceDir: string
+  sourcePluginId: string
+  /** Folder shown in the TARGET panel (location id) and its plugin. */
+  targetDir: string
+  targetPluginId: string
+  /** Local home directory, for `~`. */
+  homeDir?: string
+  /** One plain file is being copied/moved (the field may carry a new name). */
+  isSingleFile: boolean
+}
+
+export type ResolvedDestInput =
+  | {
+      ok: true
+      /** Full destination path / id, without a trailing separator. */
+      path: string
+      /** Plugin that owns `path`. */
+      pluginId: string
+      /** The user ended the input with a separator: it names a folder. */
+      endsWithSeparator: boolean
+    }
+  | { ok: false; error: string }
+
+/**
+ * Turn the typed destination into a full path, the way Total Commander reads
+ * it:
+ *  - a full path is used as typed (on the target panel's plugin);
+ *  - `~` / `~/x` is the local home folder;
+ *  - a bare name for a single file is "this name, in the target panel";
+ *  - any other relative path is resolved against the SOURCE panel's folder
+ *    (never against the process working directory, where a typed `sub/a.txt`
+ *    used to end up).
+ */
+export function resolveDestInput(input: string, ctx: DestInputContext): ResolvedDestInput {
+  const raw = input.trim()
+  const endsWithSeparator = /[/\\]$/.test(raw)
+  const strip = (p: string): string => {
+    const cut = p.replace(/[/\\]+$/, '')
+    // Keep roots intact: "/" and "C:\".
+    if (cut === '') return p.slice(0, 1)
+    if (/^[A-Za-z]:$/.test(cut)) return cut + (p.includes('/') && !p.includes('\\') ? '/' : '\\')
+    return cut
+  }
+  const isPlainPath = (p: string): boolean =>
+    (/^[/\\]/.test(p) || /^[A-Za-z]:/.test(p)) && !p.includes('::')
+
+  switch (classifyDestInput(raw)) {
+    case 'empty':
+      return { ok: false, error: 'Destination path is empty' }
+    case 'absolute':
+      return { ok: true, path: strip(raw), pluginId: ctx.targetPluginId, endsWithSeparator }
+    case 'home': {
+      if (!ctx.homeDir) return { ok: false, error: 'The home folder is not available — type a full path' }
+      const rest = raw.slice(1)
+      return {
+        ok: true,
+        path: resolveRelativePath(ctx.homeDir, rest),
+        pluginId: 'local-filesystem',
+        endsWithSeparator
+      }
+    }
+    case 'bare':
+      if (ctx.isSingleFile) {
+        if (!ctx.targetDir) return { ok: false, error: 'Destination path is empty' }
+        return {
+          ok: true,
+          path: joinLocationPath(ctx.targetDir, raw),
+          pluginId: ctx.targetPluginId,
+          endsWithSeparator: false
+        }
+      }
+    // A bare name for several items is a folder next to them — fall through.
+    // eslint-disable-next-line no-fallthrough
+    case 'relative': {
+      if (!ctx.sourceDir || !isPlainPath(ctx.sourceDir)) {
+        return { ok: false, error: 'Type a full destination path' }
+      }
+      return {
+        ok: true,
+        path: resolveRelativePath(ctx.sourceDir, raw),
+        pluginId: ctx.sourcePluginId,
+        endsWithSeparator
+      }
+    }
+  }
+}
+
+/** Why `name` cannot be used as a single file / folder name, or null. */
+export function invalidEntryNameReason(name: string): string | null {
+  const n = name.trim()
+  if (!n) return 'The name is empty'
+  if (n === '.' || n === '..') return `"${n}" is not a valid name`
+  // "\\" is an ordinary character in POSIX names; only Windows forbids it.
+  const isWindows = typeof navigator !== 'undefined' && /win/i.test(navigator.platform)
+  if (n.includes('/') || (isWindows && n.includes('\\'))) {
+    return isWindows ? 'A name cannot contain "/" or "\\"' : 'A name cannot contain "/"'
+  }
+  return null
 }

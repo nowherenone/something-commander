@@ -130,6 +130,83 @@ function applyColorOverrides(overrides: ColorOverrides): void {
   }
 }
 
+/** Sane bounds for the list typography — a 0px font makes the list vanish. */
+export const FONT_SIZE_RANGE = { min: 9, max: 24 } as const
+export const ROW_HEIGHT_RANGE = { min: 16, max: 48 } as const
+
+/** Clamp to [min, max]; anything that is not a positive finite number becomes `fallback`. */
+export function clampSetting(
+  value: unknown,
+  range: { min: number; max: number },
+  fallback: number
+): number {
+  const n = typeof value === 'number' ? value : Number.NaN
+  // Zero or negative is never a size someone chose (it is what a cleared
+  // field used to store): treat it like a missing value.
+  if (!Number.isFinite(n) || n <= 0) return fallback
+  return Math.min(range.max, Math.max(range.min, Math.round(n)))
+}
+
+/**
+ * Whatever reaches the store (UI, disk, migration) leaves with usable list
+ * typography and a bottom-bar mode that still exists ('status' was a
+ * duplicate of 'none' and is folded into it).
+ */
+export function sanitizeSettings<T extends Partial<Settings>>(s: T): T {
+  const out = { ...s }
+  if ('fontSize' in out) {
+    out.fontSize = clampSetting(out.fontSize, FONT_SIZE_RANGE, DEFAULT_SETTINGS.fontSize)
+  }
+  if ('rowHeight' in out) {
+    out.rowHeight = clampSetting(out.rowHeight, ROW_HEIGHT_RANGE, DEFAULT_SETTINGS.rowHeight)
+  }
+  if ('bottomBar' in out && out.bottomBar !== 'fnkeys') out.bottomBar = 'none'
+  return out
+}
+
+/**
+ * localStorage copy of the settings that change how the first frame looks.
+ * The real settings arrive over async IPC after the window has painted; this
+ * copy is applied synchronously when this module loads (before React renders),
+ * so the list never paints in one font / theme and then flips to another.
+ */
+export const DISPLAY_CACHE_KEY = 'sc-display-settings'
+type DisplayCache = Pick<Settings, 'fontFamily' | 'fontSize' | 'rowHeight' | 'theme'>
+
+function writeDisplayCache(s: Settings): void {
+  try {
+    const cache: DisplayCache = {
+      fontFamily: s.fontFamily,
+      fontSize: s.fontSize,
+      rowHeight: s.rowHeight,
+      theme: s.theme
+    }
+    localStorage.setItem(DISPLAY_CACHE_KEY, JSON.stringify(cache))
+  } catch {
+    /* storage unavailable: the CSS defaults still match DEFAULT_SETTINGS */
+  }
+}
+
+/** Apply the cached display settings now (module load, before first paint). */
+export function applyCachedDisplaySettings(): void {
+  try {
+    const raw = localStorage.getItem(DISPLAY_CACHE_KEY)
+    if (!raw) return
+    const c = JSON.parse(raw) as Partial<DisplayCache>
+    const root = document.documentElement
+    if (typeof c.fontFamily === 'string' && c.fontFamily) root.style.setProperty('--font-family', c.fontFamily)
+    if (typeof c.fontSize === 'number') {
+      root.style.setProperty('--font-size', `${clampSetting(c.fontSize, FONT_SIZE_RANGE, DEFAULT_SETTINGS.fontSize)}px`)
+    }
+    if (typeof c.rowHeight === 'number') {
+      root.style.setProperty('--row-height', `${clampSetting(c.rowHeight, ROW_HEIGHT_RANGE, DEFAULT_SETTINGS.rowHeight)}px`)
+    }
+    if (typeof c.theme === 'string' && c.theme) root.setAttribute('data-theme', c.theme)
+  } catch {
+    /* corrupt or unavailable cache: keep the CSS defaults */
+  }
+}
+
 function applyDisplaySettings(s: Settings): void {
   const root = document.documentElement
   root.style.setProperty('--font-size', `${s.fontSize}px`)
@@ -137,13 +214,17 @@ function applyDisplaySettings(s: Settings): void {
   root.style.setProperty('--font-family', s.fontFamily)
   root.setAttribute('data-theme', s.theme)
   applyColorOverrides(s.colorOverrides)
+  writeDisplayCache(s)
 }
+
+if (typeof document !== 'undefined') applyCachedDisplaySettings()
 
 export const useSettingsStore = create<SettingsState>((set, get) => ({
   ...DEFAULT_SETTINGS,
 
-  updateSettings: (partial) =>
+  updateSettings: (rawPartial) =>
     set((state) => {
+      const partial = sanitizeSettings(rawPartial)
       const newSettings = { ...state, ...partial }
       const { updateSettings: _, resetSettings: __, setColorOverride: ___, resetColorOverrides: ____, ...toSave } = newSettings
       window.api.store.set('settings', toSave)
@@ -173,7 +254,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
 export async function loadSettings(): Promise<void> {
   const diskData = await window.api.store.get('settings') as Partial<Settings> | null
   if (diskData && typeof diskData === 'object') {
-    const merged = { ...DEFAULT_SETTINGS, ...diskData, colorOverrides: { ...DEFAULT_SETTINGS.colorOverrides, ...diskData.colorOverrides } }
+    const merged = sanitizeSettings({ ...DEFAULT_SETTINGS, ...diskData, colorOverrides: { ...DEFAULT_SETTINGS.colorOverrides, ...diskData.colorOverrides } })
     useSettingsStore.setState(merged)
     applyDisplaySettings(merged)
     return
@@ -183,7 +264,7 @@ export async function loadSettings(): Promise<void> {
     const lsRaw = localStorage.getItem('flemanager-settings')
     if (lsRaw) {
       const parsed = JSON.parse(lsRaw) as Partial<Settings>
-      const merged = { ...DEFAULT_SETTINGS, ...parsed, colorOverrides: { ...DEFAULT_SETTINGS.colorOverrides, ...parsed.colorOverrides } }
+      const merged = sanitizeSettings({ ...DEFAULT_SETTINGS, ...parsed, colorOverrides: { ...DEFAULT_SETTINGS.colorOverrides, ...parsed.colorOverrides } })
       useSettingsStore.setState(merged)
       applyDisplaySettings(merged)
       await window.api.store.set('settings', merged)

@@ -28,3 +28,38 @@ export function classifyDrop(
   const same = droppedPaths.length === ours.size && droppedPaths.every((p) => ours.has(norm(p)))
   return same ? 'internal' : 'external'
 }
+
+/** Where a drop on a list row should land, or why it can't. */
+export type RowDropTarget =
+  | { ok: true; locationId: string; display: string }
+  | { ok: false; reason: string }
+
+function parentDisplay(display: string): string {
+  const trimmed = display.length > 1 ? display.replace(/[\\/]+$/, '') : display
+  const cut = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'))
+  if (cut < 0) return trimmed
+  if (cut === 0) return trimmed[0]
+  // Keep "C:\\" as a root rather than "C:".
+  return /^[a-zA-Z]:$/.test(trimmed.slice(0, cut)) ? trimmed.slice(0, cut + 1) : trimmed.slice(0, cut)
+}
+
+/**
+ * Resolve the folder a row stands for as a drop destination. The ".." row is
+ * not a path: it means the tab's real parent folder (and is refused where
+ * there is none — the drives page, an archive root). Files and drive-list
+ * pseudo rows are not destinations at all.
+ */
+export function resolveRowDropTarget(
+  entry: { id: string; name: string; isContainer: boolean },
+  tab: { parentId: string | null; locationDisplay: string }
+): RowDropTarget {
+  if (entry.id === '__parent__') {
+    if (!tab.parentId) return { ok: false, reason: 'Cannot drop here — there is no parent folder' }
+    return { ok: true, locationId: tab.parentId, display: parentDisplay(tab.locationDisplay || tab.parentId) }
+  }
+  if (!entry.isContainer) return { ok: false, reason: 'Drop onto a folder' }
+  const base = tab.locationDisplay || ''
+  const sep = base.includes('\\') ? '\\' : '/'
+  const display = base ? `${base.replace(/[\\/]+$/, '')}${sep}${entry.name}` : entry.name
+  return { ok: true, locationId: entry.id, display }
+}

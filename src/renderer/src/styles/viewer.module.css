@@ -85,4 +85,58 @@
   color: var(--text-muted);
   flex-shrink: 0;
   font-family: var(--font-ui);
+  gap: var(--space-5);
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+/* One line, truncated from the left: the file name is the part worth keeping. */
+.statusPath {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: rtl;
+  text-align: left;
+}
+
+.statusInfo {
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.statusControls {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  flex-shrink: 0;
+}
+
+.statusHint {
+  margin-left: var(--space-3);
+  flex-shrink: 0;
+}
+
+.matchCount {
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+}
+
+.imageStage {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: auto;
+  padding: var(--space-5);
+  background: var(--bg-panel);
+}
+
+.image {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
 }

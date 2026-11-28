@@ -168,3 +168,24 @@ input[type='color']:focus-visible {
 ::-webkit-scrollbar-corner {
   background: transparent;
 }
+
+/*
+ * A path too long for its box loses its START, not its end: "…/day/other"
+ * stays readable where "/tmp/claude-1000/-home…" told nothing apart.
+ * Markup: <span class="path-tail" title={path}><bdi>{path}</bdi></span>.
+ * The box runs right-to-left so the overflow (and the ellipsis) falls on the
+ * left; the <bdi> keeps the path itself in normal left-to-right order.
+ */
+.path-tail {
+  display: block;
+  direction: rtl;
+  text-align: left;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.path-tail > bdi {
+  direction: ltr;
+  unicode-bidi: isolate;
+}

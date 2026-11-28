@@ -24,11 +24,27 @@ import { isExecutableFile } from '@shared/executable'
 import { joinDestIdOrEmpty } from '@shared/location-id'
 import {
   SAME_FILE_ERROR,
+  invalidEntryName,
+  renameTargetExistsError,
   localFileId,
   resolveOverwriteTarget,
   sameLocalFile,
   tempSiblingPath
 } from './safe-write'
+
+/**
+ * An enumerated item plus why it could not be read. `scanError` is set on an
+ * item the scan could not read (or a folder whose listing failed); the
+ * executor reports it per item and carries on with the rest.
+ */
+export type ScannedItem = EnumeratedItem & { scanError?: string }
+
+function scanErrorText(err: unknown): string {
+  const e = err as NodeJS.ErrnoException
+  if (e?.code === 'EACCES' || e?.code === 'EPERM') return 'Permission denied — the item could not be read'
+  if (e?.code === 'ENOENT') return 'The item no longer exists'
+  return `Could not read the item: ${e?.code || e?.message || String(err)}`
+}
 
 export class LocalFilesystemPlugin implements BrowsePlugin {
   readonly manifest: PluginManifest = {
@@ -66,6 +82,8 @@ export class LocalFilesystemPlugin implements BrowsePlugin {
     const results = await Promise.allSettled(
       dirents.map((dirent) => this.direntToEntry(normalizedPath, dirent))
     )
+    // An entry that cannot even be lstat'ed (it vanished between readdir and
+    // stat) is gone; every entry that still exists is listed.
     const entries: Entry[] = results
       .filter((r): r is PromiseFulfilledResult<Entry> => r.status === 'fulfilled')
       .map((r) => r.value)
@@ -99,81 +117,69 @@ export class LocalFilesystemPlugin implements BrowsePlugin {
     destDir: string,
     options?: EnumerateOptions
   ): Promise<EnumeratedItem[]> {
-    const result: EnumeratedItem[] = []
-    // A MOVE deletes what it enumerated. Descending into a directory symlink
-    // would list — and later delete — the files of the link's TARGET, so for
-    // a move a symlink is always one item (`isSymlink`), never a subtree.
-    const isMove = options?.operation === 'move'
+    const result: ScannedItem[] = []
+    // Symbolic links are NEVER walked into. A link is one item (`isSymlink`)
+    // that the copy / move step recreates as a link. Following them copied
+    // the link's target instead — for a link to ".." that was the whole
+    // parent tree (the old cycle guard only knew the walk's own ancestors),
+    // and a move would have emptied the target.
+    // The one exception: a copy to a plugin that cannot hold links (sftp, s3,
+    // an archive…) copies a link to a regular FILE as that file's content.
+    const destCanHoldLinks =
+      !options?.destinationPluginId || options.destinationPluginId === this.manifest.id
+    const linkedFilesAsContent = options?.operation === 'copy' && !destCanHoldLinks
 
-    /**
-     * `ancestors` holds the realpaths of the directories currently being
-     * walked. For a copy, directory symlinks are followed (their content is
-     * copied), but a link that resolves to one of its own ancestors is a
-     * cycle and is not descended into — it would otherwise recurse until the
-     * stack overflows.
-     */
-    const walk = async (
-      srcPath: string,
-      _destBase: string,
-      relBase: string,
-      ancestors: ReadonlySet<string>
-    ): Promise<void> => {
+    const walk = async (srcPath: string, relBase: string): Promise<void> => {
       const name = path.basename(srcPath)
       // Always `/`-separated, whatever the host separator is.
       const relativePath = relBase ? `${relBase}/${name}` : name
       const destPath = joinDestIdOrEmpty(destDir, relativePath)
 
-      const lst = await fs.lstat(srcPath)
-      let stat = lst
-      if (lst.isSymbolicLink()) {
-        try {
-          stat = await fs.stat(srcPath)
-        } catch {
-          // Dangling link: list it as a file so the copy step reports it as a
-          // per-file failure instead of it silently vanishing. (A move
-          // relocates the link itself.)
-          result.push({
-            sourcePath: srcPath,
-            destPath,
-            size: 0,
-            isDirectory: false,
-            relativePath,
-            ...(isMove ? { isSymlink: true } : {})
-          })
-          return
-        }
-        if (isMove && stat.isDirectory()) {
-          result.push({ sourcePath: srcPath, destPath, size: 0, isDirectory: false, relativePath, isSymlink: true })
-          return
-        }
-      }
-
-      if (!stat.isDirectory()) {
-        result.push({ sourcePath: srcPath, destPath, size: stat.size, isDirectory: false, relativePath })
+      let lst: import('fs').Stats
+      try {
+        lst = await fs.lstat(srcPath)
+      } catch (err) {
+        // One unreadable item must not abort the whole scan: it is reported
+        // as a failure of its own and the rest is still transferred.
+        result.push({ sourcePath: srcPath, destPath, size: 0, isDirectory: false, relativePath, scanError: scanErrorText(err) })
         return
       }
 
-      const real = await fs.realpath(srcPath)
-      if (ancestors.has(real)) return // symlink cycle
+      if (lst.isSymbolicLink()) {
+        if (linkedFilesAsContent) {
+          const target = await fs.stat(srcPath).catch(() => null)
+          if (target?.isFile()) {
+            result.push({ sourcePath: srcPath, destPath, size: target.size, isDirectory: false, relativePath })
+            return
+          }
+        }
+        result.push({ sourcePath: srcPath, destPath, size: 0, isDirectory: false, relativePath, isSymlink: true })
+        return
+      }
 
-      result.push({ sourcePath: srcPath, destPath, size: 0, isDirectory: true, relativePath })
-      const children = await fs.readdir(srcPath)
-      const nextAncestors = new Set(ancestors).add(real)
+      if (!lst.isDirectory()) {
+        result.push({ sourcePath: srcPath, destPath, size: lst.size, isDirectory: false, relativePath })
+        return
+      }
+
+      const dirItem: ScannedItem = { sourcePath: srcPath, destPath, size: 0, isDirectory: true, relativePath }
+      result.push(dirItem)
+      let children: string[]
+      try {
+        children = await fs.readdir(srcPath)
+      } catch (err) {
+        // The folder itself is still created at the destination (and kept at
+        // the source of a move); its unreadable content is a failure.
+        dirItem.scanError = scanErrorText(err)
+        return
+      }
       for (const child of children) {
-        await walk(path.join(srcPath, child), destPath, relativePath, nextAncestors)
+        await walk(path.join(srcPath, child), relativePath)
       }
     }
 
-    // An unreadable source must fail the scan: swallowing the error here made
-    // a copy/move report success with nothing (or only part) transferred.
     for (const srcPath of entryIds) {
-      try {
-        await walk(srcPath, destDir, '', new Set())
-      } catch (err) {
-        const e = err as NodeJS.ErrnoException
-        const where = e.path && e.path !== srcPath ? ` (${e.path})` : ''
-        throw new Error(`Cannot read "${srcPath}"${where}: ${e.code || e.message || String(err)}`)
-      }
+      await walk(srcPath, '')
     }
 
     return result
@@ -182,20 +188,48 @@ export class LocalFilesystemPlugin implements BrowsePlugin {
   async executeOperation(op: OperationRequest): Promise<OperationResult> {
     try {
       switch (op.op) {
-        case 'createDirectory':
+        case 'createDirectory': {
+          // `a/b/c` creates the chain (Total Commander does too), but a
+          // segment of "." / ".." would silently "create" a folder that is
+          // already there, somewhere else.
+          const segments = op.name.split(/[\\/]+/).filter((s) => s !== '')
+          if (segments.length === 0) throw new Error('The folder name is empty')
+          if (segments.some((s) => s === '.' || s === '..')) {
+            throw new Error(`"${op.name}" is not a valid folder name`)
+          }
           await fs.mkdir(path.join(op.parentLocationId, op.name), { recursive: true })
           return { success: true }
+        }
 
         case 'rename': {
+          // A rename stays in its folder: a separator in the new name would
+          // turn it into a silent move, "." / ".." are not names at all.
+          const nameError = invalidEntryName(op.newName)
+          if (nameError) throw new Error(nameError)
           const dir = path.dirname(op.entry.id)
           const target = path.join(dir, op.newName)
-          if (target !== op.entry.id && (await sameLocalFile(op.entry.id, target))) {
-            // Same file under another name. The only legitimate case is a
-            // case-only rename of one directory entry on a case-insensitive
-            // volume; anything else (a symlink to the entry, an alias) would
-            // replace the data with a link to itself.
-            if (!(await this.isCaseOnlyRename(op.entry.id, target))) {
-              throw new Error(SAME_FILE_ERROR)
+          if (target !== op.entry.id) {
+            if (await sameLocalFile(op.entry.id, target)) {
+              // Same file under another name. The only legitimate case is a
+              // case-only rename of one directory entry on a case-insensitive
+              // volume; anything else (a symlink to the entry, an alias) would
+              // replace the data with a link to itself.
+              if (!(await this.isCaseOnlyRename(op.entry.id, target))) {
+                throw new Error(SAME_FILE_ERROR)
+              }
+            } else {
+              // fs.rename replaces whatever is at the target without asking.
+              // Only a caller that already got the user's "overwrite" answer
+              // (`overwrite: true`, a file onto a file) may do that.
+              const existing = await fs.lstat(target).catch(() => null)
+              if (existing) {
+                const source = await fs.lstat(op.entry.id)
+                const mayReplace =
+                  (op as { overwrite?: boolean }).overwrite === true &&
+                  !existing.isDirectory() &&
+                  !source.isDirectory()
+                if (!mayReplace) throw new Error(renameTargetExistsError(op.newName))
+              }
             }
           }
           await fs.rename(op.entry.id, target)
@@ -233,6 +267,13 @@ export class LocalFilesystemPlugin implements BrowsePlugin {
           for (const entry of op.sourceEntries) {
             try {
               const destPath = path.join(op.destinationLocationId, entry.name)
+              const lst = await fs.lstat(entry.id)
+              if (lst.isSymbolicLink()) {
+                // A link is copied AS a link (same target text), never followed.
+                if (await fs.lstat(destPath).catch(() => null)) throw new Error(renameTargetExistsError(entry.name))
+                await fs.symlink(await fs.readlink(entry.id), destPath)
+                continue
+              }
               if (await sameLocalFile(entry.id, destPath)) throw new Error(SAME_FILE_ERROR)
               if (entry.isContainer) {
                 await this.copyDir(entry.id, destPath)
@@ -248,14 +289,37 @@ export class LocalFilesystemPlugin implements BrowsePlugin {
 
         case 'move': {
           const errors: Array<{ entryId: string; message: string }> = []
+          // Optional extensions (not yet in the shared request type):
+          //  - destinationName: land a SINGLE entry under another name, in
+          //    one step (no intermediate name that could clobber a bystander);
+          //  - overwrite: the user already agreed to replace an existing file.
+          const ext = op as { destinationName?: string; overwrite?: boolean }
           for (const entry of op.sourceEntries) {
             try {
-              const destPath = path.join(op.destinationLocationId, entry.name)
+              let destName = entry.name
+              if (ext.destinationName !== undefined) {
+                if (op.sourceEntries.length !== 1) {
+                  throw new Error('A destination name needs exactly one source entry')
+                }
+                const nameError = invalidEntryName(ext.destinationName)
+                if (nameError) throw new Error(nameError)
+                destName = ext.destinationName
+              }
+              const destPath = path.join(op.destinationLocationId, destName)
               // The destination may be the source itself reached through an
               // alias (symlinked parent, link to the entry, other spelling on
               // a case-insensitive volume). Renaming onto itself must be a
               // reported no-op, never a replace.
               if (await sameLocalFile(entry.id, destPath)) throw new Error(SAME_FILE_ERROR)
+              // fs.rename replaces an existing file (or empty folder) without
+              // asking — only allowed for file-onto-file after an explicit yes.
+              const existing = await fs.lstat(destPath).catch(() => null)
+              if (existing) {
+                const source = await fs.lstat(entry.id)
+                const mayReplace =
+                  ext.overwrite === true && !existing.isDirectory() && !source.isDirectory()
+                if (!mayReplace) throw new Error(renameTargetExistsError(destName))
+              }
               try {
                 await fs.rename(entry.id, destPath)
               } catch (err: unknown) {
@@ -313,11 +377,34 @@ export class LocalFilesystemPlugin implements BrowsePlugin {
 
   private async direntToEntry(parentPath: string, dirent: import('fs').Dirent): Promise<Entry> {
     const fullPath = path.join(parentPath, dirent.name)
-    const stat = await fs.stat(fullPath)
     const hidden = dirent.name.startsWith('.')
     const symlink = dirent.isSymbolicLink()
+    let stat: import('fs').Stats
+    try {
+      stat = await fs.stat(fullPath)
+    } catch (err) {
+      // A link whose target is missing, a link loop, or an entry we may not
+      // stat (folder without search permission): it is still THERE and must
+      // be listed — otherwise it can be neither seen nor deleted. A dangling
+      // link is shown as a link file.
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT' && !symlink) throw err // vanished
+      const lst = await fs.lstat(fullPath).catch(() => null)
+      if (!symlink && dirent.isDirectory()) {
+        return makeDirectoryEntry(fullPath, dirent.name, { meta: { extension: '' }, hidden })
+      }
+      const ext = getExtension(dirent.name)
+      return makeFileEntry(fullPath, dirent.name, lst?.size ?? 0, lst?.mtimeMs ?? 0, {
+        ext,
+        iconHint: iconHintForExtension(ext),
+        hidden,
+        symlink,
+        ...(symlink ? { meta: { brokenLink: true } } : {})
+      })
+    }
 
-    if (dirent.isDirectory()) {
+    // A link to a folder IS a folder for browsing (Enter follows it); the
+    // `symlink` attribute keeps operations from treating it as a subtree.
+    if (dirent.isDirectory() || (symlink && stat.isDirectory())) {
       return makeDirectoryEntry(fullPath, dirent.name, { meta: { extension: '' }, hidden, symlink })
     }
     const ext = getExtension(dirent.name)
@@ -471,7 +558,10 @@ export class LocalFilesystemPlugin implements BrowsePlugin {
     for (const dirent of dirents) {
       const srcPath = path.join(src, dirent.name)
       const destPath = path.join(dest, dirent.name)
-      if (dirent.isDirectory()) {
+      if (dirent.isSymbolicLink()) {
+        // Recreate the link; following it could copy a whole other tree.
+        await fs.symlink(await fs.readlink(srcPath), destPath)
+      } else if (dirent.isDirectory()) {
         await this.copyDir(srcPath, destPath)
       } else {
         await fs.copyFile(srcPath, destPath)

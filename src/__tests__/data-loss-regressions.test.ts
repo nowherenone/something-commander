@@ -273,18 +273,15 @@ describe('moving a folder that contains a directory symlink', () => {
     await fs.symlink(target, path.join(src, 'link'), 'dir')
   })
 
-  it('enumerate for a move lists the link as one item; for a copy it follows it', async () => {
-    const forMove = await h.local.enumerateFiles([src], '/dest', { operation: 'move' })
-    expect(forMove.map((i) => i.relativePath).sort()).toEqual(['folder', 'folder/a.txt', 'folder/link'])
-    expect(forMove.find((i) => i.relativePath === 'folder/link')).toMatchObject({
-      isDirectory: false,
-      isSymlink: true
-    })
-    const forCopy = await h.local.enumerateFiles([src], '/dest', { operation: 'copy' })
-    expect(forCopy.map((i) => i.relativePath)).toContain('folder/link/keep.txt')
-    // backward compatible: no options = copy semantics
-    const legacy = await h.local.enumerateFiles([src], '/dest')
-    expect(legacy.map((i) => i.relativePath)).toContain('folder/link/keep.txt')
+  it('enumerate lists the link as one item for a move AND for a copy (never followed)', async () => {
+    for (const options of [{ operation: 'move' as const }, { operation: 'copy' as const }, undefined]) {
+      const items = await h.local.enumerateFiles([src], '/dest', options)
+      expect(items.map((i) => i.relativePath).sort()).toEqual(['folder', 'folder/a.txt', 'folder/link'])
+      expect(items.find((i) => i.relativePath === 'folder/link')).toMatchObject({
+        isDirectory: false,
+        isSymlink: true
+      })
+    }
   })
 
   it("local → local (merge path): the link is recreated and its target's files survive", async () => {

@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useState, useRef } from 'react'
 import type { Entry } from '@shared/types'
 import type { PanelId } from '../../stores/app-store'
 import { formatCompactSize, formatDate } from '../../utils/format'
-import { listName, listExtension } from '../../utils/entry-helpers'
+import { splitNameForList } from '../../utils/list-window'
 import { EntryIcon } from '../icons'
 import { useSettingsStore } from '../../stores/settings-store'
 import { useDragStore } from '../../stores/drag-store'
@@ -35,6 +35,8 @@ interface EntryRowProps {
   isCursor: boolean
   isPanelActive?: boolean
   isSelected: boolean
+  /** Zebra stripe — by listing index, since only a window of rows is mounted. */
+  isStriped?: boolean
   isCalculating?: boolean
   isError?: boolean
   isRenaming?: boolean
@@ -57,6 +59,7 @@ export const EntryRow = React.memo(function EntryRow({
   isCursor,
   isPanelActive = true,
   isSelected,
+  isStriped = false,
   isCalculating,
   isError,
   isRenaming = false,
@@ -80,6 +83,7 @@ export const EntryRow = React.memo(function EntryRow({
     styles.entryRow,
     isCursor ? (isPanelActive ? styles.cursor : styles.cursorInactive) : '',
     isSelected ? styles.selected : '',
+    isStriped ? styles.striped : '',
     entry.isContainer ? styles.container : '',
     isError ? styles.errorEntry : '',
     isDragging ? styles.dragging : '',
@@ -162,10 +166,15 @@ export const EntryRow = React.memo(function EntryRow({
     return formatCompactSize(entry.size)
   }
 
+  const columns = splitNameForList(entry)
+
   return (
     <div
       className={classNames}
       role="row"
+      data-entry-name={entry.id === '__parent__' ? '..' : entry.name}
+      data-cursor={isCursor}
+      data-selected={isSelected}
       data-kind={entry.iconHint}
       data-executable={entry.attributes.executable ? 'true' : undefined}
       aria-selected={isSelected}
@@ -189,15 +198,20 @@ export const EntryRow = React.memo(function EntryRow({
             onCancel={onRenameCancel}
           />
         ) : (
-          <span className={styles.fileName}>{listName(entry)}</span>
+          // white-space: pre — a leading / trailing space is part of the name
+          // and must be visible (" lead" is not "lead").
+          <span className={styles.fileName} style={PRESERVE_SPACES}>{columns.name}</span>
         )}
       </div>
-      <div className={styles.colExt}>{listExtension(entry)}</div>
+      <div className={styles.colExt}>{columns.ext}</div>
       <div className={styles.colSize}>{renderSize()}</div>
       <div className={styles.colDate}>{formatDate(entry.modifiedAt, dateFormat)}</div>
     </div>
   )
 })
+
+/** Names keep their leading / trailing spaces on screen. */
+const PRESERVE_SPACES: React.CSSProperties = { whiteSpace: 'pre' }
 
 interface RenameInputProps {
   initialName: string
@@ -206,7 +220,7 @@ interface RenameInputProps {
   onCancel?: () => void
 }
 
-function RenameInput({ initialName, isContainer, onCommit, onCancel }: RenameInputProps): React.JSX.Element {
+export function RenameInput({ initialName, isContainer, onCommit, onCancel }: RenameInputProps): React.JSX.Element {
   const inputRef = useRef<HTMLInputElement>(null)
   const cancelledRef = useRef(false)
 
@@ -223,17 +237,25 @@ function RenameInput({ initialName, isContainer, onCommit, onCancel }: RenameInp
     input.setSelectionRange(0, end)
   }, [initialName, isContainer])
 
+  /**
+   * The typed name, verbatim: leading / trailing spaces are part of a name
+   * (a file called "trail " must not become "trail" because Enter was
+   * pressed). Nothing changed, or only blanks → no rename at all.
+   */
+  const finish = (): void => {
+    const val = inputRef.current?.value ?? ''
+    if (val.trim() && val !== initialName) onCommit?.(val)
+    else onCancel?.()
+  }
+
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     e.stopPropagation()
-    if (e.key === 'Enter') {
+    if (e.key === 'Enter' || e.key === 'Tab') {
+      // Tab commits like Enter and the keyboard returns to the list — it
+      // used to walk on into the toolbar buttons behind the panel.
       e.preventDefault()
       cancelledRef.current = true
-      const val = inputRef.current?.value.trim() ?? ''
-      if (val) {
-        onCommit?.(val)
-      } else {
-        onCancel?.()
-      }
+      finish()
     } else if (e.key === 'Escape') {
       e.preventDefault()
       cancelledRef.current = true
@@ -243,12 +265,7 @@ function RenameInput({ initialName, isContainer, onCommit, onCancel }: RenameInp
 
   const handleBlur = () => {
     if (cancelledRef.current) return
-    const val = inputRef.current?.value.trim() ?? ''
-    if (val) {
-      onCommit?.(val)
-    } else {
-      onCancel?.()
-    }
+    finish()
   }
 
   return (

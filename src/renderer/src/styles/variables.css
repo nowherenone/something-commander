@@ -20,6 +20,10 @@
      theme so the row stays readable everywhere (never an alpha mix). */
   --bg-cursor-row: #1a5fb4;
   --bg-cursor-selected: #0a6fdc;
+  /* Selection mark: leading bar on selected rows, and the name colour when
+     the cursor sits on a selected row (must contrast --bg-cursor-selected). */
+  --mark-selected: #ffd60a;
+  --mark-selected-text: #ffe680;
   --text-cursor: #ffffff;
   --bg-hover: color-mix(in srgb, #ffffff 5%, transparent);
   --bg-cursor-inactive: color-mix(in srgb, #ffffff 9%, transparent);
@@ -149,8 +153,11 @@
   --row-stripe: color-mix(in srgb, #ffffff 2.5%, transparent);
 
   /* ── Typography: system UI for chrome, mono for lists/paths ── */
+  /* The file list face. Must equal the settings-store default (fontFamily):
+     the list paints with this before settings load, and a different value
+     here made the list flip fonts ~1.5 s after the first launch. */
   --font-family:
-    -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', system-ui, sans-serif;
+    'SF Mono', 'Cascadia Code', 'Menlo', 'Consolas', 'Fira Code', ui-monospace, monospace;
   --font-ui: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', system-ui, sans-serif;
   --font-mono:
     'SF Mono', 'Cascadia Code', 'Menlo', 'Consolas', 'Fira Code', ui-monospace, monospace;
@@ -197,6 +204,10 @@
   --bg-cursor: #0071e3;
   --bg-cursor-row: #0b63ce;
   --bg-cursor-selected: #004a9f;
+  /* Selection mark: leading bar on selected rows, and the name colour when
+     the cursor sits on a selected row (must contrast --bg-cursor-selected). */
+  --mark-selected: #ff9500;
+  --mark-selected-text: #ffd27a;
   --text-cursor: #ffffff;
   --bg-header-active: color-mix(in srgb, #0071e3 11%, #f0f2f5);
   --bg-hover: color-mix(in srgb, #000000 5%, transparent);
@@ -254,6 +265,10 @@
   --bg-cursor: #28639a;
   --bg-cursor-row: #2a6099;
   --bg-cursor-selected: #3577b8;
+  /* Selection mark: leading bar on selected rows, and the name colour when
+     the cursor sits on a selected row (must contrast --bg-cursor-selected). */
+  --mark-selected: #e6db74;
+  --mark-selected-text: #f6efa6;
   --text-cursor: #ffffff;
   --bg-header-active: color-mix(in srgb, #66d9ef 10%, #1e1f1c);
   --bg-hover: color-mix(in srgb, #ffffff 6%, transparent);
@@ -306,6 +321,10 @@
   --bg-cursor: #00aaaa;
   --bg-cursor-row: #00aaaa;
   --bg-cursor-selected: #55ffff;
+  /* Selection mark: leading bar on selected rows, and the name colour when
+     the cursor sits on a selected row (must contrast --bg-cursor-selected). */
+  --mark-selected: #ffff55;
+  --mark-selected-text: #aa0000;
   --text-cursor: #000000;
   --bg-hover: color-mix(in srgb, #55ffff 14%, transparent);
   --bg-cursor-inactive: #000077;

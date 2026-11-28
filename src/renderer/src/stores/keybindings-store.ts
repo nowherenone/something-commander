@@ -54,6 +54,7 @@ const DEFAULT_KEYBINDINGS: Keybinding[] = [
   { key: 'F8', shift: true, action: 'deletePermanent' },
   { key: 'Delete', shift: true, action: 'deletePermanent' },
   { key: 'F9', action: 'settings' },
+  { key: 'F10', action: 'quit' },
   { key: 'F9', alt: true, action: 'unpack' },
   { key: 'F1', alt: true, action: 'driveMenuLeft' },
   { key: 'F2', alt: true, action: 'driveMenuRight' },

@@ -163,11 +163,11 @@ describe('panel history, filter, swap', () => {
     expect(usePanelStore.getState().left.activeTabId).toBe(ids[1])
   })
 
-  it('sort commands toggle direction on a repeat', () => {
-    panelCommands.sortBySize()
-    expect(tabOf('left').sortConfig).toEqual({ field: 'size', direction: 'asc' })
+  it('sort commands toggle direction on a repeat (size starts largest-first, like TC)', () => {
     panelCommands.sortBySize()
     expect(tabOf('left').sortConfig).toEqual({ field: 'size', direction: 'desc' })
+    panelCommands.sortBySize()
+    expect(tabOf('left').sortConfig).toEqual({ field: 'size', direction: 'asc' })
   })
 })
 

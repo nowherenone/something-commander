@@ -18,6 +18,12 @@ interface NetworkConnection {
 
 interface DriveBookmarkMenuProps {
   currentLocation: string
+  /**
+   * The folder the panel shows, as a location id; null on the Filesystems
+   * page, which is not a folder and cannot be bookmarked. Omitted by older
+   * callers, which bookmark `currentLocation`.
+   */
+  currentLocationId?: string | null
   currentPluginId: string
   onNavigate: (path: string) => void
   onNavigatePlugin: (pluginId: string, locationId: string) => void
@@ -27,6 +33,7 @@ interface DriveBookmarkMenuProps {
 
 export function DriveBookmarkMenu({
   currentLocation,
+  currentLocationId,
   currentPluginId,
   onNavigate,
   onNavigatePlugin,
@@ -42,6 +49,26 @@ export function DriveBookmarkMenu({
   const addBookmark = useBookmarksStore((s) => s.addBookmark)
   const removeBookmark = useBookmarksStore((s) => s.removeBookmark)
   const dropdownRef = useRef<HTMLDivElement>(null)
+
+  // What "Add current folder" would bookmark — and whether it may.
+  const bookmarkPath = currentLocationId === undefined ? currentLocation : currentLocationId
+  const alreadyBookmarked =
+    !!bookmarkPath &&
+    bookmarks.some(
+      (b) => (b.pluginId || 'local-filesystem') === currentPluginId && b.path.replace(/(.)[\\/]+$/, '$1') === bookmarkPath.replace(/(.)[\\/]+$/, '$1')
+    )
+  const canBookmark = !!bookmarkPath && !alreadyBookmarked
+  const addLabel = !bookmarkPath
+    ? 'Open a folder to bookmark it'
+    : alreadyBookmarked
+      ? 'Current folder is bookmarked'
+      : '+ Add current folder'
+
+  const startAdding = useCallback(() => {
+    if (!canBookmark) return
+    setBookmarkName(currentLocation.split(/[\\/]/).filter(Boolean).pop() || currentLocation)
+    setAddingBookmark(true)
+  }, [canBookmark, currentLocation])
 
   // Load drives and network connections when opened
   useEffect(() => {
@@ -111,7 +138,7 @@ export function DriveBookmarkMenu({
   const allItems = [
     ...drives.map((d) => ({ type: 'drive' as const, label: d.name, path: d.path, pluginId: 'local-filesystem', locationId: d.path })),
     ...networkConns.map((c) => ({ type: 'network' as const, label: c.label, path: '', pluginId: c.pluginId, locationId: c.locationId, id: '' })),
-    ...bookmarks.map((b) => ({ type: 'bookmark' as const, label: b.name, path: b.path, pluginId: 'local-filesystem', locationId: b.path, id: b.id })),
+    ...bookmarks.map((b) => ({ type: 'bookmark' as const, label: b.name, path: b.path, pluginId: b.pluginId || 'local-filesystem', locationId: b.path, id: b.id })),
     { type: 'add' as const, label: '+ Add current folder', path: '', pluginId: '', locationId: '' }
   ]
 
@@ -153,8 +180,8 @@ export function DriveBookmarkMenu({
         }
         onNavigatePlugin(item.pluginId, item.locationId)
       } else {
-        // Drives and bookmarks always navigate via local-filesystem
-        onNavigatePlugin('local-filesystem', item.path)
+        // Drives are local; a bookmark opens on the plugin it was made on.
+        onNavigatePlugin(item.pluginId || 'local-filesystem', item.path)
       }
       onToggle(false)
     },
@@ -162,11 +189,11 @@ export function DriveBookmarkMenu({
   )
 
   const handleAddBookmark = useCallback(() => {
-    if (!bookmarkName.trim()) return
-    addBookmark(bookmarkName.trim(), currentLocation, currentPluginId)
+    if (!bookmarkName.trim() || !bookmarkPath || !canBookmark) return
+    addBookmark(bookmarkName.trim(), bookmarkPath, currentPluginId)
     setBookmarkName('')
     setAddingBookmark(false)
-  }, [bookmarkName, currentLocation, currentPluginId, addBookmark])
+  }, [bookmarkName, bookmarkPath, canBookmark, currentPluginId, addBookmark])
 
   // Keyboard navigation
   useEffect(() => {
@@ -174,11 +201,19 @@ export function DriveBookmarkMenu({
 
     const handler = (e: KeyboardEvent): void => {
       if (addingBookmark) {
-        // Let the input handle all keys except Escape
+        // Let the input handle all keys except Escape (closes the whole
+        // menu in ONE press) and Tab (stays in the field: it must not walk
+        // on into the toolbar behind the menu).
         if (e.key === 'Escape') {
           e.stopPropagation()
           e.preventDefault()
           setAddingBookmark(false)
+          onToggle(false)
+          const el = document.activeElement
+          if (el instanceof HTMLElement) el.blur()
+        } else if (e.key === 'Tab') {
+          e.stopPropagation()
+          e.preventDefault()
         }
         return
       }
@@ -193,10 +228,17 @@ export function DriveBookmarkMenu({
         case 'ArrowUp':
           setCursorIdx((i) => Math.max(i - 1, 0))
           break
+        case 'Home':
+        case 'PageUp':
+          setCursorIdx(0)
+          break
+        case 'End':
+        case 'PageDown':
+          setCursorIdx(allItems.length - 1)
+          break
         case 'Enter':
           if (allItems[cursorIdx]?.type === 'add') {
-            setBookmarkName(currentLocation.split(/[\\/]/).pop() || currentLocation)
-            setAddingBookmark(true)
+            startAdding()
           } else if (allItems[cursorIdx]) {
             handleSelect(allItems[cursorIdx])
           }
@@ -207,6 +249,8 @@ export function DriveBookmarkMenu({
         case 'Delete':
           if (allItems[cursorIdx]?.type === 'bookmark') {
             removeBookmark((allItems[cursorIdx] as { id: string }).id)
+            // Keep the highlight on a real row once the list is one shorter.
+            setCursorIdx((i) => Math.min(i, allItems.length - 2))
           }
           break
       }
@@ -214,7 +258,7 @@ export function DriveBookmarkMenu({
 
     window.addEventListener('keydown', handler, true)
     return () => window.removeEventListener('keydown', handler, true)
-  }, [isOpen, cursorIdx, allItems, handleSelect, onToggle, removeBookmark, addingBookmark])
+  }, [isOpen, cursorIdx, allItems, handleSelect, onToggle, removeBookmark, addingBookmark, startAdding])
 
   // Close on click outside
   useEffect(() => {
@@ -329,7 +373,6 @@ export function DriveBookmarkMenu({
                   onKeyDown={(e) => {
                     e.stopPropagation()
                     if (e.key === 'Enter') handleAddBookmark()
-                    if (e.key === 'Escape') setAddingBookmark(false)
                   }}
                   placeholder="Bookmark name"
                   style={{
@@ -347,13 +390,12 @@ export function DriveBookmarkMenu({
             ) : (
               <button
                 className={`${styles.addBookmark} ${cursorIdx === drives.length + networkConns.length + bookmarks.length ? styles.itemActive : ''}`}
-                onClick={() => {
-                  setBookmarkName(currentLocation.split(/[\\/]/).pop() || currentLocation)
-                  setAddingBookmark(true)
-                }}
+                onClick={startAdding}
+                aria-disabled={!canBookmark}
+                style={canBookmark ? undefined : { opacity: 0.55, cursor: 'default' }}
                 onMouseEnter={() => setCursorIdx(drives.length + networkConns.length + bookmarks.length)}
               >
-                + Add current folder
+                {addLabel}
               </button>
             )}
           </div>

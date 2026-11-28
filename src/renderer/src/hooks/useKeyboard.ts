@@ -1,7 +1,14 @@
 import { useEffect } from 'react'
-import { useAppStore } from '../stores/app-store'
-import { usePanelStore, parentOffset, hasParentEntry } from '../stores/panel-store'
+import { useAppStore, activePanelShowsList } from '../stores/app-store'
+import {
+  usePanelStore,
+  parentOffset,
+  hasParentEntry,
+  maxCursorIndex,
+  homeBookmarks
+} from '../stores/panel-store'
 import { useKeybindingsStore } from '../stores/keybindings-store'
+import { isListOnlyCommand, isRemappable, isReservedChord } from '../commands/catalog'
 import { useOverlayStore } from '../stores/overlay-store'
 import { useSettingsStore } from '../stores/settings-store'
 import { dispatchCommand } from '../commands/registry'
@@ -20,12 +27,74 @@ function pageStep(): number {
   return visible > 1 ? visible - 1 : 20
 }
 
+/**
+ * Whether rows of this tab can be marked. The Filesystems page (no folder)
+ * lists drives and bookmarks: nothing there can be copied or deleted, so
+ * Ctrl+A, Space, Insert, Num +/-/* mark nothing.
+ */
+export function canMarkIn(tab: { locationId: string | null }): boolean {
+  return tab.locationId !== null
+}
+
 /** A modal dialog (or any overlay except the command output) is open. */
 export function isModalOpen(): boolean {
   return (
     !!document.querySelector('[aria-modal="true"]') ||
     useOverlayStore.getState().overlays.some((o) => o.id !== 'command-output')
   )
+}
+
+/**
+ * Keys that move the file list's cursor, change its selection or open the row
+ * under it. They do nothing while the list is not on screen (tree / info /
+ * quick view): an invisible cursor must never be moved, marked or opened.
+ */
+function isListKey(e: KeyboardEvent): boolean {
+  switch (e.key) {
+    case 'ArrowUp':
+    case 'ArrowDown':
+    case 'Home':
+    case 'End':
+    case 'PageDown':
+    case 'Enter':
+    case 'Insert':
+    case ' ':
+      return true
+    case 'PageUp':
+      return !e.ctrlKey // Ctrl+PgUp is "parent folder", which every view has
+    case '+':
+    case '-':
+    case '*':
+      return e.code.startsWith('Numpad')
+    default:
+      return false
+  }
+}
+
+/**
+ * Whether a click's focus should be handed back to the panels. A mouse click
+ * on chrome (a tab, the + button, the drive button, a menu…) leaves DOM focus
+ * on that control; Enter and Space would then re-press it instead of opening
+ * the file under the cursor, and Tab would walk the chrome instead of
+ * switching panels. Text fields, anything inside a dialog and the items of an
+ * open menu keep their focus.
+ */
+export function shouldReleaseFocus(el: Element | null): boolean {
+  if (!(el instanceof HTMLElement) || el === document.body) return false
+  if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement) {
+    return false
+  }
+  if (el.isContentEditable) return false
+  if (el.closest('[aria-modal="true"]')) return false
+  // An item inside a dropdown that is still open belongs to that menu.
+  if (el.closest('[role="menu"]')) return false
+  return true
+}
+
+/** Give the keyboard back to the panels: drop focus from whatever chrome holds it. */
+export function releaseFocusToPanels(): void {
+  const el = document.activeElement
+  if (shouldReleaseFocus(el)) (el as HTMLElement).blur()
 }
 
 /** Ctrl chords that edit text, or that the command line handles itself. */
@@ -106,8 +175,16 @@ export function useKeyboard(actions: KeyboardNavActions = {}): void {
           el.dataset.commandLine !== undefined || el.dataset.quickFilter !== undefined
         if (!(panelInput && passesToPanel(e))) {
           if (e.key === 'Escape') {
-            ;(document.activeElement as HTMLElement).blur()
             e.preventDefault()
+            // Inside a dialog, Esc closes the dialog in ONE press — it used to
+            // take two (the first only blurred the field).
+            const overlays = useOverlayStore.getState()
+            const top = overlays.overlays[overlays.overlays.length - 1]
+            if (el.closest('[aria-modal="true"]') && top && top.id !== 'command-output') {
+              overlays.dismissTop()
+              return
+            }
+            ;(document.activeElement as HTMLElement).blur()
           }
           return
         }
@@ -132,7 +209,20 @@ export function useKeyboard(actions: KeyboardNavActions = {}): void {
       if (isActivable) {
         switch (e.key) {
           case 'Tab':
-            return // native focus traversal
+            if (inMenu) return // MenuBar's capture handler owns these
+            if (e.ctrlKey) break // Ctrl+Tab: next tab (keybinding)
+            // Focus that ended up on chrome (a toolbar / fn-key / tab button)
+            // never walks on through more chrome: Tab is the panels' key —
+            // the button lets go and the panels switch, as anywhere else.
+            e.preventDefault()
+            ae?.blur()
+            useAppStore.getState().toggleActivePanel()
+            return
+          case 'Escape':
+            if (inMenu) return // MenuBar's capture handler owns these
+            // Esc hands the keyboard back to the panels.
+            if (!isModalOpen()) ae?.blur()
+            break
           case 'Enter':
           case ' ':
             return // native button activation
@@ -142,10 +232,47 @@ export function useKeyboard(actions: KeyboardNavActions = {}): void {
           case 'ArrowRight':
           case 'Home':
           case 'End':
-          case 'Escape':
             if (inMenu) return // MenuBar's capture handler owns these
             break
         }
+      }
+
+      // A chord the user (or the defaults) bound to a command wins over the
+      // built-in navigation below — only the bare list keys are fixed.
+      const listVisible = activePanelShowsList()
+      if (e.key !== 'Escape') {
+        const bound = useKeybindingsStore.getState().matchAction(e)
+        if (
+          bound &&
+          isRemappable(bound) &&
+          !isReservedChord({ key: e.key.length === 1 ? e.key.toLowerCase() : e.key, ctrl: e.ctrlKey, alt: e.altKey, shift: e.shiftKey })
+        ) {
+          if (!listVisible && isListOnlyCommand(bound)) {
+            e.preventDefault()
+            return
+          }
+          if (dispatchCommand(bound)) {
+            e.preventDefault()
+            return
+          }
+        }
+      }
+
+      // The file list is not on screen (tree / info / quick view): its hidden
+      // cursor and selection are off limits.
+      if (!listVisible && isListKey(e)) {
+        e.preventDefault()
+        return
+      }
+
+      /** Shift+Home/End/PgUp/PgDn: mark every row the cursor passes over. */
+      const moveCursor = (target: number): void => {
+        const to = Math.max(0, Math.min(target, maxCursorIndex(tab)))
+        if (e.shiftKey && to !== tab.cursorIndex && canMarkIn(tab)) {
+          const offset = parentOffset(tab)
+          store.selectRange(activePanel, tab.cursorIndex - offset, to - offset)
+        }
+        store.setCursor(activePanel, to)
       }
 
       // Navigation primitives: depend on panel cursor state, not reassignable.
@@ -158,8 +285,10 @@ export function useKeyboard(actions: KeyboardNavActions = {}): void {
             overlays.dismissTop()
             return
           }
-          // A quick filter on the active panel goes next.
-          if (tab.filter) {
+          // A quick filter on the active panel goes next — only while the
+          // list it narrows is on screen: Esc in tree / info view must not
+          // silently drop a filter the user cannot see (it came back gone).
+          if (tab.filter && listVisible) {
             store.setFilter(activePanel, '')
             return
           }
@@ -179,7 +308,7 @@ export function useKeyboard(actions: KeyboardNavActions = {}): void {
 
         case 'ArrowUp': {
           e.preventDefault()
-          if (e.shiftKey) {
+          if (e.shiftKey && canMarkIn(tab)) {
             const offset = parentOffset(tab)
             const entryIdx = tab.cursorIndex - offset
             if (entryIdx >= 0 && entryIdx < tab.entries.length) {
@@ -192,7 +321,7 @@ export function useKeyboard(actions: KeyboardNavActions = {}): void {
 
         case 'ArrowDown': {
           e.preventDefault()
-          if (e.shiftKey) {
+          if (e.shiftKey && canMarkIn(tab)) {
             const offset = parentOffset(tab)
             const entryIdx = tab.cursorIndex - offset
             if (entryIdx >= 0 && entryIdx < tab.entries.length) {
@@ -205,12 +334,12 @@ export function useKeyboard(actions: KeyboardNavActions = {}): void {
 
         case 'Home':
           e.preventDefault()
-          store.setCursor(activePanel, 0)
+          moveCursor(0)
           return
 
         case 'End':
           e.preventDefault()
-          store.setCursor(activePanel, tab.entries.length - 1 + parentOffset(tab))
+          moveCursor(maxCursorIndex(tab))
           return
 
         case 'PageUp':
@@ -219,13 +348,13 @@ export function useKeyboard(actions: KeyboardNavActions = {}): void {
             actions.onGoUp?.() // Ctrl+PgUp: parent directory
             return
           }
-          store.setCursor(activePanel, Math.max(0, tab.cursorIndex - pageStep()))
+          moveCursor(tab.cursorIndex - pageStep())
           return
 
         case 'PageDown':
           if (!e.ctrlKey) {
             e.preventDefault()
-            store.setCursor(activePanel, tab.cursorIndex + pageStep())
+            moveCursor(tab.cursorIndex + pageStep())
             return
           }
         // Ctrl+PgDn opens the entry under the cursor, exactly like Enter.
@@ -245,6 +374,13 @@ export function useKeyboard(actions: KeyboardNavActions = {}): void {
             const entry = tab.entries[idx]
             if (actions.onActivate) actions.onActivate(entry)
             else if (entry.isContainer) store.navigate(activePanel, entry.id)
+          } else if (tab.locationId === null) {
+            // Home page: the rows after the drives are bookmarks (the ones
+            // the quick filter left on screen).
+            const bookmark = homeBookmarks(tab)[idx - tab.entries.length]
+            if (bookmark) {
+              store.navigateWithPlugin(activePanel, bookmark.pluginId || 'local-filesystem', bookmark.path)
+            }
           }
           return
         }
@@ -258,7 +394,7 @@ export function useKeyboard(actions: KeyboardNavActions = {}): void {
           e.preventDefault()
           const offset = parentOffset(tab)
           const idx = tab.cursorIndex - offset
-          if (idx >= 0 && idx < tab.entries.length) {
+          if (canMarkIn(tab) && idx >= 0 && idx < tab.entries.length) {
             store.toggleSelect(activePanel, tab.entries[idx].id)
           }
           store.setCursor(activePanel, tab.cursorIndex + 1)
@@ -268,6 +404,7 @@ export function useKeyboard(actions: KeyboardNavActions = {}): void {
         case '+':
           if (e.code !== 'NumpadAdd') break
           e.preventDefault()
+          if (!canMarkIn(tab)) return
           if (e.ctrlKey) store.selectAll(activePanel)
           else if (e.altKey) store.selectSameExt(activePanel)
           else dispatchCommand('selectGroup')
@@ -283,11 +420,13 @@ export function useKeyboard(actions: KeyboardNavActions = {}): void {
         case '*':
           if (e.code !== 'NumpadMultiply') break
           e.preventDefault()
+          if (!canMarkIn(tab)) return
           store.invertSelection(activePanel)
           return
 
         case ' ': {
           e.preventDefault()
+          if (!canMarkIn(tab)) return
           const offset = parentOffset(tab)
           const idx = tab.cursorIndex - offset
           store.spaceSelect(activePanel, idx)
@@ -297,7 +436,7 @@ export function useKeyboard(actions: KeyboardNavActions = {}): void {
 
       // Fall through: try keybinding → command-registry dispatch.
       const action = useKeybindingsStore.getState().matchAction(e)
-      if (action && dispatchCommand(action)) {
+      if (action && !(isListOnlyCommand(action) && !listVisible) && dispatchCommand(action)) {
         e.preventDefault()
         return
       }
@@ -325,7 +464,29 @@ export function useKeyboard(actions: KeyboardNavActions = {}): void {
       }
     }
 
+    // A real mouse click on chrome must not keep the keyboard: once the
+    // click's own handlers have run, focus goes back to the panels. Keyboard
+    // activation (detail === 0) keeps focus where the user put it.
+    const onClick = (e: MouseEvent): void => {
+      if (e.detail === 0) return
+      setTimeout(releaseFocusToPanels, 0)
+    }
+    // Better still: a mouse press on a chrome button (tab, +, ≡, toolbar,
+    // menu bar) never takes focus at all, so a key pressed right after the
+    // click already reaches the panels. The click itself still fires.
+    const onMouseDown = (e: MouseEvent): void => {
+      if (e.button !== 0) return
+      const control = (e.target as Element | null)?.closest?.('button, [role="tab"], [role="menuitem"]')
+      if (control && shouldReleaseFocus(control)) e.preventDefault()
+    }
+
     window.addEventListener('keydown', handler)
-    return () => window.removeEventListener('keydown', handler)
+    window.addEventListener('click', onClick, true)
+    window.addEventListener('mousedown', onMouseDown, true)
+    return () => {
+      window.removeEventListener('keydown', handler)
+      window.removeEventListener('click', onClick, true)
+      window.removeEventListener('mousedown', onMouseDown, true)
+    }
   }, [actions])
 }

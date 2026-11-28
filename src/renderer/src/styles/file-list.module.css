@@ -92,8 +92,28 @@
   /* No background transition: it smears the cursor bar on key-repeat. */
 }
 
-/* Subtle zebra for scanability */
-.entryRow:nth-child(even):not(.cursor):not(.selected):not(.cursorInactive) {
+/* ── Virtualized listing ──
+   .listSpacer has the height of the whole listing; .listWindow holds only the
+   mounted rows, shifted to their place; .listPinned keeps one off-window row
+   (the one being renamed) mounted at its own position. */
+.listSpacer {
+  position: relative;
+  width: 100%;
+  overflow: hidden;
+}
+
+.listWindow {
+  will-change: transform;
+}
+
+.listPinned {
+  position: absolute;
+  left: 0;
+  right: 0;
+}
+
+/* Subtle zebra for scanability (by listing index: rows are windowed) */
+.entryRow.striped:not(.cursor):not(.selected):not(.cursorInactive) {
   background: var(--row-stripe);
 }
 
@@ -129,9 +149,35 @@
   color: color-mix(in srgb, var(--text-selected) 85%, transparent);
 }
 
+/* Cursor on a selected row: it must not read as a plain cursor row. The row
+   keeps the cursor bar but carries the selection mark — a bar in the theme's
+   selection-mark colour on the leading edge and the name in that colour. */
 .entryRow.cursor.selected {
   background: var(--bg-cursor-selected);
   color: var(--text-cursor);
+  box-shadow:
+    inset 4px 0 0 var(--mark-selected),
+    inset 0 0 0 1px var(--mark-selected);
+}
+
+.entryRow.cursor.selected .fileName {
+  color: var(--mark-selected-text);
+  font-weight: var(--font-weight-semibold);
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+}
+
+/* Selected rows away from the cursor get the same leading mark, so the
+   selection reads as one family whether or not the cursor sits on it. */
+.entryRow.selected:not(.cursor) {
+  box-shadow: inset 4px 0 0 var(--mark-selected);
+}
+
+.entryRow.cursorInactive.selected {
+  box-shadow:
+    inset 4px 0 0 var(--mark-selected),
+    inset 0 0 0 1px var(--border-subtle);
 }
 
 .entryRow.cursor.selected .colExt,
@@ -252,8 +298,10 @@
 
 .colExt {
   /* Column widths are ch of the small list face + the shared cell padding;
-     ColumnHeaders reuses these classes, so header and rows always agree. */
-  width: calc(5ch + 2 * var(--chrome-padding-x));
+     ColumnHeaders reuses these classes, so header and rows always agree.
+     7ch: six-character extensions ("db-shm", "fcbak2") fit whole even in a
+     proportional list font, where "m"/"w" run wider than one ch. */
+  width: calc(7ch + 2 * var(--chrome-padding-x));
   padding: 0 var(--chrome-padding-x);
   font-size: var(--font-size-small);
   color: var(--entry-text-secondary, var(--text-secondary));

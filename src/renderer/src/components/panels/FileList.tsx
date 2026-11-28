@@ -1,14 +1,17 @@
-import React, { useCallback, useRef, useEffect } from 'react'
+import React, { useCallback, useRef, useLayoutEffect, useState } from 'react'
 import type { Entry } from '@shared/types'
 import type { PanelId } from '../../stores/app-store'
 import { EntryRow } from './EntryRow'
-import { useDragStore } from '../../stores/drag-store'
+import { useDragStore, type DropRequest } from '../../stores/drag-store'
+import { useAppStore } from '../../stores/app-store'
+import { useSettingsStore } from '../../stores/settings-store'
 import { usePanelStore } from '../../stores/panel-store'
 import { useOperationsStore } from '../../stores/operations-store'
 import { dispatchCommand } from '../../commands/registry'
 import { showToast } from '../../components/layout/Toast'
 import { wouldCopyIntoSelf } from '../../utils/entry-helpers'
-import { classifyDrop } from '../../utils/drop-classify'
+import { classifyDrop, resolveRowDropTarget } from '../../utils/drop-classify'
+import { computeWindow, scrollTopForIndex } from '../../utils/list-window'
 import styles from '../../styles/file-list.module.css'
 
 interface FileListProps {
@@ -27,6 +30,27 @@ interface FileListProps {
   onStartRename?: (entry: Entry) => void
   onRenameCommit?: (entry: Entry, newName: string) => void | Promise<void>
   onRenameCancel?: () => void
+}
+
+/** Display rows that are not real files: never selectable, never an action target. */
+function isVirtualRow(entry: Entry): boolean {
+  return (
+    entry.id === '__parent__' ||
+    entry.iconHint === 'drive' ||
+    entry.iconHint === 'network' ||
+    entry.meta?.bookmark === true
+  )
+}
+
+/**
+ * Start a dropped transfer. The owner of the copy/move confirmation dialog
+ * can register `dropHandler` on the drag store to confirm it first; without
+ * one the operation is queued directly.
+ */
+function startDrop(request: DropRequest): void {
+  const handler = useDragStore.getState().dropHandler
+  if (handler && handler(request)) return
+  useOperationsStore.getState().enqueue(request)
 }
 
 export function FileList({
@@ -57,13 +81,44 @@ export function FileList({
   const externalDrag = useDragStore((s) => s.externalDrag)
   const dragSourcePluginId = useDragStore((s) => s.dragSourcePluginId)
 
-  useEffect(() => {
-    if (!listRef.current) return
-    const row = listRef.current.children[cursorIndex] as HTMLElement | undefined
-    if (row) {
-      row.scrollIntoView({ block: 'nearest' })
-    }
-  }, [cursorIndex])
+  // ── Virtualization ──
+  // Only the rows in (and just around) the viewport are mounted; a spacer
+  // keeps the scroll height of the full listing. Row height is the user's
+  // setting, the same number useKeyboard's pageStep() divides clientHeight by.
+  const rowHeight = useSettingsStore((s) => s.rowHeight) || 24
+  const [scrollTop, setScrollTop] = useState(0)
+  const [viewportHeight, setViewportHeight] = useState(0)
+  // The empty state renders a different element, so re-measure when rows appear.
+  const hasRows = entries.length > 0
+
+  useLayoutEffect(() => {
+    const el = listRef.current
+    if (!el) return
+    const measure = (): void => setViewportHeight(el.clientHeight)
+    measure()
+    if (typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(measure)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [hasRows])
+
+  // Keep the cursor row in view: on every cursor move (arrows, Home/End,
+  // paging, clicks), when a listing arrives with the cursor mid-list, after a
+  // refresh, and when the viewport or row height changes.
+  const cursorEntryId = entries[cursorIndex]?.id
+  const firstEntryId = entries[0]?.id
+  useLayoutEffect(() => {
+    const el = listRef.current
+    if (!el || cursorIndex < 0 || cursorIndex >= entries.length) return
+    const current = el.scrollTop
+    const next = scrollTopForIndex(cursorIndex, rowHeight, current, el.clientHeight)
+    if (next !== current) el.scrollTop = next
+    setScrollTop(next)
+  }, [cursorIndex, cursorEntryId, firstEntryId, entries.length, rowHeight, viewportHeight])
+
+  const handleScroll = useCallback((e: React.UIEvent<HTMLDivElement>) => {
+    setScrollTop(e.currentTarget.scrollTop)
+  }, [])
 
   /**
    * Mouse selection model: plain click moves the cursor only (orthodox —
@@ -89,12 +144,7 @@ export function FileList({
       shiftAnchorRef.current = index
 
       if ((e.ctrlKey || e.metaKey) && entry) {
-        const virtual =
-          entry.id === '__parent__' ||
-          entry.iconHint === 'drive' ||
-          entry.iconHint === 'network' ||
-          entry.meta?.bookmark === true
-        if (!virtual) store.toggleSelect(panelId, entry.id)
+        if (!isVirtualRow(entry)) store.toggleSelect(panelId, entry.id)
       }
       onCursorChange(index)
     },
@@ -126,7 +176,7 @@ export function FileList({
         meta: {},
         attributes: { readonly: false, hidden: false, symlink: false }
       }))
-      useOperationsStore.getState().enqueue({
+      startDrop({
         type: 'copy',
         sourceEntries: entries,
         sourcePluginId: 'local-filesystem',
@@ -212,7 +262,7 @@ export function FileList({
       } else {
         const isCrossPlugin = dragState.dragSourcePluginId !== destTab.pluginId
         const opType = e.ctrlKey || isCrossPlugin ? 'copy' : 'move'
-        useOperationsStore.getState().enqueue({
+        startDrop({
           type: opType,
           sourceEntries: dragState.draggedEntries,
           sourcePluginId: dragState.dragSourcePluginId!,
@@ -234,8 +284,20 @@ export function FileList({
       const dragState = useDragStore.getState()
       const external =
         !dragState.isDragging && Array.from(e.dataTransfer.types).includes('Files')
-      if ((!dragState.isDragging && !external) || entry.id === '__parent__' || !entry.isContainer)
+      if (!dragState.isDragging && !external) return
+      // ".." stands for the real parent folder; where there is none (drives
+      // page, archive root) the row is not a destination.
+      const target = resolveRowDropTarget(entry, usePanelStore.getState().getActiveTab(panelId))
+      if (!target.ok) {
+        if (entry.id === '__parent__') {
+          // Refuse here rather than letting the list background claim it.
+          e.preventDefault()
+          e.stopPropagation()
+          e.dataTransfer.dropEffect = 'none'
+          useDragStore.getState().setRowDropTarget(null)
+        }
         return
+      }
       e.preventDefault()
       e.stopPropagation() // the row owns this drop — not the list background
       const crossDevice =
@@ -251,14 +313,27 @@ export function FileList({
 
   const handleRowDrop = useCallback(
     (entry: Entry, e: React.DragEvent) => {
+      const destTab = usePanelStore.getState().getActiveTab(panelId)
+      const target = resolveRowDropTarget(entry, destTab)
+      if (!target.ok) {
+        // A file row: not a destination of its own, the drop belongs to the
+        // list (this folder). The ".." row with no parent is refused outright.
+        if (entry.id !== '__parent__') return
+        e.preventDefault()
+        e.stopPropagation()
+        showToast(target.reason)
+        useDragStore.getState().endDrag()
+        return
+      }
+
       e.stopPropagation()
       const dragState = useDragStore.getState()
       const { kind } = readDrop(e)
 
       if (
         kind === 'internal' &&
-        (dragState.draggedEntries.some((d) => d.id === entry.id) ||
-          wouldCopyIntoSelf(dragState.draggedEntries, entry.id))
+        (dragState.draggedEntries.some((d) => d.id === target.locationId) ||
+          wouldCopyIntoSelf(dragState.draggedEntries, target.locationId))
       ) {
         e.preventDefault()
         showToast('Cannot move into self or subfolder')
@@ -266,12 +341,9 @@ export function FileList({
         return
       }
 
-      // Show the dropped-into folder as the destination (panel dir + row name).
-      const destTab = usePanelStore.getState().getActiveTab(panelId)
-      const base = destTab.locationDisplay || ''
-      const sep = base.includes('\\') ? '\\' : '/'
-      const display = base ? `${base.replace(/[\\/]+$/, '')}${sep}${entry.name}` : entry.name
-      void handleDrop(e, { display, locationId: entry.id })
+      // The destination is the folder the row stands for — for ".." that is
+      // the resolved parent folder, never a literal "…/.." path.
+      void handleDrop(e, { display: target.display, locationId: target.locationId })
     },
     [panelId, handleDrop, readDrop]
   )
@@ -293,9 +365,28 @@ export function FileList({
     []
   )
 
+  /**
+   * Right-click (Total Commander / Explorer rule): the click activates this
+   * panel and moves the cursor to the row. A row outside the selection makes
+   * the menu act on that row alone (the selection is cleared first); a row
+   * inside it makes the menu act on the whole selection.
+   */
   const handleContextMenu = useCallback(
     async (entry: Entry, index: number) => {
+      useAppStore.getState().setActivePanel(panelId)
+      const store = usePanelStore.getState()
+      if (!store.getActiveTab(panelId).selectedEntryIds.has(entry.id)) {
+        store.deselectAll(panelId)
+      }
+      shiftAnchorRef.current = index
       onCursorChange(index)
+      if (isVirtualRow(entry)) {
+        // "..", drives, bookmarks: nothing here can be renamed or deleted.
+        if (entry.id === '__parent__') return
+        const action = await window.api.util.showContextMenu([{ label: 'Open', id: 'open' }])
+        if (action === 'open') onActivate(entry)
+        return
+      }
       const items = [
         { label: 'Open', id: 'open' },
         { label: 'Copy path', id: 'copyPath' },
@@ -313,8 +404,13 @@ export function FileList({
           break
         case 'copyPath':
           try {
-            await navigator.clipboard.writeText(entry.id)
-            showToast('Path copied')
+            // Inside the selection the menu speaks for all of it.
+            const tabNow = usePanelStore.getState().getActiveTab(panelId)
+            const picked = tabNow.selectedEntryIds.has(entry.id)
+              ? tabNow.entries.filter((x) => tabNow.selectedEntryIds.has(x.id))
+              : [entry]
+            await navigator.clipboard.writeText(picked.map((x) => x.id).join('\n'))
+            showToast(picked.length > 1 ? `${picked.length} paths copied` : 'Path copied')
           } catch {
             showToast('Could not copy to clipboard')
           }
@@ -365,44 +461,85 @@ export function FileList({
     )
   }
 
+  const { start, end } = computeWindow(entries.length, rowHeight, scrollTop, viewportHeight)
+  // The row being renamed stays mounted even when scrolled out of the window:
+  // unmounting it would blur the input and commit a half-typed name.
+  const renamingIndex = renamingId ? entries.findIndex((e) => e.id === renamingId) : -1
+  const pinnedIndex = renamingIndex >= 0 && (renamingIndex < start || renamingIndex >= end) ? renamingIndex : -1
+
+  const renderRow = (index: number): React.JSX.Element => {
+    const entry = entries[index]
+    return (
+      <EntryRow
+        key={entry.id}
+        entry={entry}
+        panelId={panelId}
+        pluginId={pluginId}
+        isCursor={index === cursorIndex}
+        isPanelActive={isActive}
+        isSelected={selectedIds.has(entry.id)}
+        isStriped={index % 2 === 1}
+        isCalculating={calculatingIds.has(entry.id)}
+        isError={errorFolderIds.has(entry.id)}
+        isRenaming={renamingId === entry.id}
+        isRowDropTarget={rowDropTargetId === entry.id}
+        onRowDragOver={handleRowDragOver}
+        onRowDrop={handleRowDrop}
+        onRowDragLeave={handleRowDragLeave}
+        onClick={(e) => handleClick(index, e)}
+        onDoubleClick={() => handleDoubleClick(entry)}
+        onContextMenu={(e) => {
+          e.preventDefault()
+          // The panel's own handlers must not see this as a second event.
+          e.stopPropagation()
+          void handleContextMenu(entry, index)
+        }}
+        onRenameCommit={onRenameCommit ? (name) => onRenameCommit(entry, name) : undefined}
+        onRenameCancel={onRenameCancel}
+      />
+    )
+  }
+
+  const rows: React.JSX.Element[] = []
+  for (let i = start; i < end; i++) rows.push(renderRow(i))
+
   return (
     <div
       className={listClassName}
       ref={listRef}
       role="grid"
       aria-label="File list"
+      aria-rowcount={entries.length}
       data-file-list={panelId}
+      data-row-count={entries.length}
+      onScroll={handleScroll}
       onDragOver={handleDragOver}
       onDrop={(e) => handleDrop(e)}
       onDragLeave={handleDragLeave}
     >
       {dropHint && <div className={styles.dropHint} data-testid="drop-hint">{dropHint}</div>}
-      {entries.map((entry, index) => (
-        <EntryRow
-          key={entry.id}
-          entry={entry}
-          panelId={panelId}
-          pluginId={pluginId}
-          isCursor={index === cursorIndex}
-          isPanelActive={isActive}
-          isSelected={selectedIds.has(entry.id)}
-          isCalculating={calculatingIds.has(entry.id)}
-          isError={errorFolderIds.has(entry.id)}
-          isRenaming={renamingId === entry.id}
-          isRowDropTarget={rowDropTargetId === entry.id}
-          onRowDragOver={handleRowDragOver}
-          onRowDrop={handleRowDrop}
-          onRowDragLeave={handleRowDragLeave}
-          onClick={(e) => handleClick(index, e)}
-          onDoubleClick={() => handleDoubleClick(entry)}
-          onContextMenu={(e) => {
-            e.preventDefault()
-            handleContextMenu(entry, index)
-          }}
-          onRenameCommit={onRenameCommit ? (name) => onRenameCommit(entry, name) : undefined}
-          onRenameCancel={onRenameCancel}
-        />
-      ))}
+      <div
+        className={styles.listSpacer}
+        role="presentation"
+        style={{ height: entries.length * rowHeight }}
+      >
+        <div
+          className={styles.listWindow}
+          role="presentation"
+          style={{ transform: `translateY(${start * rowHeight}px)` }}
+        >
+          {rows}
+        </div>
+        {pinnedIndex >= 0 && (
+          <div
+            className={styles.listPinned}
+            role="presentation"
+            style={{ top: pinnedIndex * rowHeight }}
+          >
+            {renderRow(pinnedIndex)}
+          </div>
+        )}
+      </div>
     </div>
   )
 }

@@ -15,6 +15,9 @@ export const IPC_CHANNELS = {
   RUN_COMMAND: 'util:runCommand',
   READ_FILE_CONTENT: 'util:readFileContent',
   SEARCH_FILES: 'util:searchFiles',
+  CANCEL_SEARCH: 'util:cancelSearch',
+  CANCEL_COMMAND: 'util:cancelCommand',
+  ENTRY_SAVED: 'util:entrySaved',
   COPY_SINGLE_FILE: 'ops:copySingleFile',
   COPY_FILE_PROGRESS: 'ops:copyFileProgress',
   MOVE_SINGLE_FILE: 'ops:moveSingleFile',
@@ -76,5 +79,9 @@ export const IPC_CHANNELS = {
   GET_UPDATE_STATUS: 'update:getStatus',
 
   // Drive hotplug notifications
-  DRIVES_CHANGED: 'util:drivesChanged'
+  DRIVES_CHANGED: 'util:drivesChanged',
+
+  // Live folder watching for the panels
+  WATCH_DIRS: 'util:watchDirs',
+  DIR_CHANGED: 'util:dirChanged'
 } as const

@@ -7,6 +7,27 @@ const FOCUSABLE =
   'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), ' +
   'select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
 
+/**
+ * Where focus goes when a dialog closes. It returns to what had it before only
+ * when that is a place the user was working in: a file panel, a text field, or
+ * another dialog still open underneath. Anything else (a menubar button, a
+ * function-key button, a tab) is chrome that merely launched the dialog —
+ * handing focus back to it left Enter/arrows driving that control instead of
+ * the panels, so the keyboard goes to the document (the panels) instead.
+ */
+export function focusTargetAfterClose(prev: Element | null): HTMLElement | null {
+  if (!(prev instanceof HTMLElement) || !prev.isConnected || prev === document.body) return null
+  const isTextField =
+    prev instanceof HTMLTextAreaElement ||
+    prev.isContentEditable ||
+    (prev instanceof HTMLInputElement &&
+      !['button', 'submit', 'reset', 'checkbox', 'radio', 'file', 'image'].includes(prev.type))
+  if (isTextField) return prev
+  if (prev.closest('[role="dialog"][aria-modal="true"]')) return prev
+  if (prev.closest('[data-panel]')) return prev
+  return null
+}
+
 interface ModalProps {
   id?: string
   onClose: () => void
@@ -45,8 +66,15 @@ export function Modal({
   useEffect(() => {
     previouslyFocused.current = document.activeElement
     return () => {
-      const prev = previouslyFocused.current as HTMLElement | null
-      if (prev && typeof prev.focus === 'function') prev.focus()
+      const target = focusTargetAfterClose(previouslyFocused.current)
+      if (target) {
+        target.focus()
+        return
+      }
+      // Back to the panels: nothing keeps focus (the dialog's own focused
+      // element is being removed; a stray chrome button must not inherit it).
+      const active = document.activeElement
+      if (active instanceof HTMLElement && active !== document.body) active.blur()
     }
   }, [])
 
@@ -69,17 +97,24 @@ export function Modal({
     const dialog = dialogRef.current
     if (dialog && !dialog.contains(document.activeElement)) dialog.focus()
 
+    /** Only the top-most dialog traps (dialogs can stack). */
+    const isTop = (): boolean => {
+      const open = document.querySelectorAll('[role="dialog"][aria-modal="true"]')
+      return open[open.length - 1] === overlayRef.current
+    }
+
     const onKeyDown = (e: KeyboardEvent): void => {
-      if (e.key !== 'Tab' || e.defaultPrevented || e.ctrlKey || e.altKey || e.metaKey) return
+      if (e.key !== 'Tab' || e.ctrlKey || e.altKey || e.metaKey) return
       const self = overlayRef.current
       const box = dialogRef.current
       if (!self || !box) return
-      // Only the top-most dialog traps (dialogs can stack).
-      const open = document.querySelectorAll('[role="dialog"][aria-modal="true"]')
-      if (open[open.length - 1] !== self) return
+      if (!isTop()) return
 
+      // Skip controls that are not rendered (display:none). Without layout
+      // information at all (the dialog itself reports no boxes) keep them all.
+      const laidOut = box.getClientRects().length > 0
       const items = Array.from(box.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(
-        (el) => el.getClientRects().length > 0
+        (el) => !laidOut || el.getClientRects().length > 0
       )
       e.preventDefault()
       if (items.length === 0) {
@@ -96,8 +131,28 @@ export function Modal({
           : idx + 1
       items[next].focus()
     }
-    document.addEventListener('keydown', onKeyDown)
-    return () => document.removeEventListener('keydown', onKeyDown)
+
+    // Second line of defence: whatever moves focus (a click on the backdrop's
+    // neighbours, code calling .focus(), a Tab some handler let through), it
+    // may not come to rest outside the top dialog while that dialog is open.
+    const onFocusIn = (e: FocusEvent): void => {
+      const box = dialogRef.current
+      const target = e.target
+      if (!box || !(target instanceof Node) || box.contains(target)) return
+      if (!isTop()) return
+      // Toasts float above dialogs and stay usable.
+      if (target instanceof Element && target.closest('[data-toast], [role="status"], [role="alert"]')) return
+      box.focus()
+    }
+
+    // Capture phase on window: this runs before any dialog's own key handler,
+    // so a handler that stops propagation can no longer let Tab escape.
+    window.addEventListener('keydown', onKeyDown, true)
+    document.addEventListener('focusin', onFocusIn)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true)
+      document.removeEventListener('focusin', onFocusIn)
+    }
   }, [])
 
   const mergedDialogStyle: React.CSSProperties = { ...dialogStyle }

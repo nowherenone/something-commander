@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
-import { COMMANDS, chordFor, fuzzyScore } from '../../commands/catalog'
+import { COMMANDS, chordFor, fuzzyScore, isListOnlyCommand } from '../../commands/catalog'
+import { activePanelShowsList } from '../../stores/app-store'
 import { dispatchCommand, hasCommand } from '../../commands/registry'
 import { useKeybindingsStore } from '../../stores/keybindings-store'
 import { useBookmarksStore } from '../../stores/bookmarks-store'
@@ -17,6 +18,9 @@ interface PaletteItem {
 }
 
 const MAX_RESULTS = 40
+
+/** Rows moved by PageUp / PageDown. */
+const PAGE_STEP = 8
 
 /** Folders worth jumping to: bookmarks, then everything either panel has visited. */
 function placeItems(): PaletteItem[] {
@@ -63,8 +67,13 @@ export function CommandPalette({ onClose }: { onClose: () => void }): React.JSX.
   const bindings = useKeybindingsStore((s) => s.bindings)
 
   const all = useMemo<PaletteItem[]>(() => {
+    const listVisible = activePanelShowsList()
     const commands: PaletteItem[] = COMMANDS.filter(
-      (c) => c.id !== 'commandPalette' && hasCommand(c.id)
+      (c) =>
+        c.id !== 'commandPalette' &&
+        hasCommand(c.id) &&
+        // Tree / Info / Quick View: commands that act on the hidden list are left out.
+        (listVisible || !isListOnlyCommand(c.id))
     ).map((c) => ({
       key: `cmd:${c.id}`,
       kind: 'Command',
@@ -123,6 +132,16 @@ export function CommandPalette({ onClose }: { onClose: () => void }): React.JSX.
     } else if (e.key === 'ArrowUp' || (e.key === 'Tab' && e.shiftKey)) {
       e.preventDefault()
       setIndex((i) => (results.length ? (i - 1 + results.length) % results.length : 0))
+    } else if (e.key === 'PageDown' || e.key === 'PageUp') {
+      // Paging stops at the ends (no wrap), like any list.
+      e.preventDefault()
+      const step = e.key === 'PageDown' ? PAGE_STEP : -PAGE_STEP
+      setIndex((i) => Math.min(Math.max(0, i + step), Math.max(0, results.length - 1)))
+    } else if (e.key === 'Home' || e.key === 'End') {
+      // The list owns Home/End; Shift keeps them for selecting query text.
+      if (e.shiftKey) return
+      e.preventDefault()
+      setIndex(e.key === 'Home' ? 0 : Math.max(0, results.length - 1))
     } else if (e.key === 'Enter') {
       e.preventDefault()
       run(results[index])
@@ -171,9 +190,15 @@ export function CommandPalette({ onClose }: { onClose: () => void }): React.JSX.
               onClick={() => run(item)}
             >
               <span className={styles.kind}>{item.kind}</span>
-              <span className={`${styles.label} ${item.kind === 'Recent' ? styles.path : ''}`}>
-                {item.label}
-              </span>
+              {item.kind === 'Recent' ? (
+                <span className={`${styles.label} ${styles.path}`} title={item.label}>
+                  <bdi>{item.label}</bdi>
+                </span>
+              ) : (
+                <span className={styles.label} title={item.kind === 'Bookmark' ? item.label : undefined}>
+                  {item.label}
+                </span>
+              )}
               {item.chord && <span className={styles.chord}>{item.chord}</span>}
             </div>
           ))}

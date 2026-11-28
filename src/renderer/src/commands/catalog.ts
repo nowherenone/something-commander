@@ -92,6 +92,23 @@ const PRIMITIVE_LABELS: Record<string, string> = {
   cancel: 'Cancel / close'
 }
 
+/**
+ * Commands that act on the file list's cursor or selection. They are refused
+ * while the active panel shows a tree, info page or quick view instead of the
+ * list: nobody should delete, copy or select a row they cannot see.
+ */
+const LIST_ONLY_COMMANDS = new Set([
+  'open', 'view', 'edit', 'copy', 'copyInPlace', 'move', 'rename', 'delete', 'deletePermanent',
+  'pack', 'unpack', 'copyNames', 'multiRename',
+  'selectAll', 'deselectAll', 'invertSelection', 'selectGroup', 'unselectGroup', 'selectSameExt',
+  'openInLeft', 'openInRight', 'quickFilter',
+  'sortByName', 'sortByExt', 'sortByDate', 'sortBySize'
+])
+
+export function isListOnlyCommand(actionId: string): boolean {
+  return LIST_ONLY_COMMANDS.has(actionId)
+}
+
 export function isRemappable(actionId: string): boolean {
   return !(actionId in PRIMITIVE_LABELS)
 }
@@ -147,14 +164,29 @@ export function fuzzyScore(query: string, text: string): number {
   return score - t.length * 0.01
 }
 
-/** Chords the panel keyboard handles itself — a binding on them could never fire. */
+/**
+ * Chords that belong to list navigation and stay there. Any OTHER chord on
+ * these keys (Alt+Home, Ctrl+Shift+Tab, Alt+Insert…) is free: a bound chord
+ * wins over the panel's built-in handling (see useKeyboard).
+ */
 const RESERVED_CHORDS = new Set(
   [
     'Tab', 'Enter', 'Escape', 'Backspace', ' ', 'Insert', 'Home', 'End', 'PageUp', 'PageDown',
     'ArrowUp', 'ArrowDown', 'Shift+ArrowUp', 'Shift+ArrowDown',
+    'Shift+Home', 'Shift+End', 'Shift+PageUp', 'Shift+PageDown',
+    'Shift+Tab', 'Shift+Enter', 'Shift+ ', 'Shift+Insert', 'Shift+Backspace',
     'Ctrl+Enter', 'Ctrl+Shift+Enter', 'Ctrl+p', 'Ctrl+PageUp', 'Ctrl+PageDown'
   ].map((c) => c.toLowerCase())
 )
+
+/** Whether a chord is one of the fixed list-navigation keys. */
+export function isReservedChord(chord: Pick<Keybinding, 'key' | 'ctrl' | 'alt' | 'shift'>): boolean {
+  const id = [chord.ctrl && 'Ctrl', chord.alt && 'Alt', chord.shift && 'Shift', chord.key]
+    .filter(Boolean)
+    .join('+')
+    .toLowerCase()
+  return RESERVED_CHORDS.has(id)
+}
 
 /**
  * Why a chord can't be assigned to `index`, or null when it is fine.

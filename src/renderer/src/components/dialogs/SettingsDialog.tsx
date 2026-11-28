@@ -1,7 +1,10 @@
-import React, { useState } from 'react'
+import React, { useEffect, useState } from 'react'
 import {
   useSettingsStore,
   COLOR_OVERRIDE_META,
+  FONT_SIZE_RANGE,
+  ROW_HEIGHT_RANGE,
+  clampSetting,
   type ColorOverrideKey,
   type ThemeName
 } from '../../stores/settings-store'
@@ -10,7 +13,7 @@ import { Modal } from '../primitives/Modal'
 import { showToast } from '../layout/Toast'
 import { usePanelStore } from '../../stores/panel-store'
 import { runUpdateCheck } from '../../utils/update-notifications'
-import { cssColorToHex } from '../../utils/css-color'
+import { resolveCssVarColor } from '../../utils/resolve-color'
 import styles from '../../styles/dialogs.module.css'
 
 interface SettingsDialogProps {
@@ -29,15 +32,89 @@ type TabId = (typeof TABS)[number]['id']
 
 /** Effective color currently applied to the document for the given variable. */
 function currentColor(key: ColorOverrideKey): string {
-  const raw = getComputedStyle(document.documentElement).getPropertyValue(key)
-  return cssColorToHex(raw)
+  return resolveCssVarColor(key)
+}
+
+interface NumberSettingProps {
+  label: string
+  value: number
+  range: { min: number; max: number }
+  onCommit: (value: number) => void
+}
+
+/**
+ * A numeric setting edited as a local draft: nothing is applied while typing
+ * (so "16" never passes through a 1px list), and the value is clamped to its
+ * range when committed on Enter or blur. An empty or non-numeric draft is
+ * discarded; Esc restores the stored value.
+ */
+export function NumberSetting({ label, value, range, onCommit }: NumberSettingProps): React.JSX.Element {
+  const [draft, setDraft] = useState(String(value))
+  useEffect(() => setDraft(String(value)), [value])
+
+  const commit = (): void => {
+    const text = draft.trim()
+    const parsed = text === '' ? Number.NaN : Number(text)
+    if (!Number.isFinite(parsed)) {
+      setDraft(String(value))
+      return
+    }
+    const next = clampSetting(parsed, range, value)
+    setDraft(String(next))
+    if (next !== value) onCommit(next)
+  }
+
+  return (
+    <div className={styles.settingsRow}>
+      <span className={styles.settingsLabel}>
+        {label}{' '}
+        <span className={styles.settingsHint}>
+          ({range.min}–{range.max})
+        </span>
+      </span>
+      <input
+        type="number"
+        className={styles.settingsInput}
+        aria-label={label}
+        value={draft}
+        min={range.min}
+        max={range.max}
+        step={1}
+        spellCheck={false}
+        onChange={(e) => setDraft(e.target.value)}
+        onBlur={commit}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault()
+            e.stopPropagation()
+            commit()
+          } else if (e.key === 'Escape' && draft !== String(value)) {
+            // First Esc abandons the edit; the dialog stays open.
+            e.preventDefault()
+            e.stopPropagation()
+            setDraft(String(value))
+          }
+        }}
+      />
+    </div>
+  )
 }
 
 export function SettingsDialog({ onClose }: SettingsDialogProps): React.JSX.Element {
   const [activeTab, setActiveTab] = useState<TabId>('general')
   const settings = useSettingsStore()
   const update = useSettingsStore((s) => s.updateSettings)
-  const reset = useSettingsStore((s) => s.resetSettings)
+  const resetSettings = useSettingsStore((s) => s.resetSettings)
+  const [confirmingReset, setConfirmingReset] = useState(false)
+
+  /** Reset is destructive (theme, fonts, colors…): it asks first, in place. */
+  const doReset = (): void => {
+    resetSettings()
+    setConfirmingReset(false)
+    // Hidden-file visibility is part of what was reset: re-list the panels.
+    void usePanelStore.getState().refreshAllPanels()
+    showToast('Settings reset to defaults', { variant: 'info', duration: 3000 })
+  }
   const setColorOverride = useSettingsStore((s) => s.setColorOverride)
   const resetColorOverrides = useSettingsStore((s) => s.resetColorOverrides)
 
@@ -48,17 +125,43 @@ export function SettingsDialog({ onClose }: SettingsDialogProps): React.JSX.Elem
       title="Settings"
       wide
       footer={
-        <>
-          <button className={`${styles.btn} ${styles.btnSecondary}`} onClick={reset}>
-            Reset Defaults
-          </button>
-          <button className={`${styles.btn} ${styles.btnPrimary}`} onClick={onClose}>
-            Done
-          </button>
-        </>
+        confirmingReset ? (
+          <>
+            <span className={styles.settingsHint} role="alert" style={{ marginRight: 'auto' }}>
+              Reset all settings to their defaults? Shortcuts and bookmarks are kept.
+            </span>
+            <button
+              className={`${styles.btn} ${styles.btnSecondary}`}
+              autoFocus
+              onClick={() => setConfirmingReset(false)}
+            >
+              Cancel
+            </button>
+            <button
+              className={`${styles.btn} ${styles.btnPrimary}`}
+              data-testid="settings-reset-confirm"
+              onClick={doReset}
+            >
+              Reset
+            </button>
+          </>
+        ) : (
+          <>
+            <button
+              className={`${styles.btn} ${styles.btnSecondary}`}
+              onClick={() => setConfirmingReset(true)}
+            >
+              Reset Defaults…
+            </button>
+            <button className={`${styles.btn} ${styles.btnPrimary}`} onClick={onClose}>
+              Done
+            </button>
+          </>
+        )
       }
     >
-      <div className={styles.settingsLayout}>
+      {/* Never taller than the dialog body, so small windows get one scrollbar. */}
+      <div className={styles.settingsLayout} style={{ minHeight: 'min(380px, calc(85vh - 170px))' }}>
         <div className={styles.settingsSidebar}>
           {TABS.map((tab) => (
             <button
@@ -132,25 +235,32 @@ export function SettingsDialog({ onClose }: SettingsDialogProps): React.JSX.Elem
 
               <div className={styles.settingsGroup}>
                 <div className={styles.settingsGroupTitle}>Chrome</div>
-                <div className={styles.settingsRow}>
-                  <span className={styles.settingsLabel}>Bottom bar</span>
-                  <select
-                    className={styles.settingsSelect}
-                    value={settings.bottomBar}
-                    onChange={(e) =>
-                      update({ bottomBar: e.target.value as 'fnkeys' | 'status' | 'none' })
-                    }
-                  >
-                    <option value="fnkeys">Function keys</option>
-                    <option value="status">None (panel status only)</option>
-                    <option value="none">Hidden</option>
-                  </select>
-                </div>
+                <label className={styles.settingsCheckbox}>
+                  <input
+                    type="checkbox"
+                    checked={settings.bottomBar === 'fnkeys'}
+                    onChange={(e) => update({ bottomBar: e.target.checked ? 'fnkeys' : 'none' })}
+                  />
+                  <span className={styles.settingsLabel}>Show function key bar</span>
+                </label>
                 <label className={styles.settingsCheckbox}>
                   <input
                     type="checkbox"
                     checked={settings.showCommandLine}
-                    onChange={(e) => update({ showCommandLine: e.target.checked })}
+                    onChange={(e) => {
+                      const box = e.currentTarget
+                      update({ showCommandLine: e.target.checked })
+                      // The command line grabs focus when it mounts; while this
+                      // dialog is open that would send typing (and Enter!) to a
+                      // shell prompt hidden behind it. Take focus straight back.
+                      const refocus = (): void => {
+                        if (box.isConnected && document.activeElement !== box) box.focus()
+                      }
+                      requestAnimationFrame(() => {
+                        refocus()
+                        requestAnimationFrame(refocus)
+                      })
+                    }}
                   />
                   <span className={styles.settingsLabel}>Show command line</span>
                 </label>
@@ -162,28 +272,18 @@ export function SettingsDialog({ onClose }: SettingsDialogProps): React.JSX.Elem
             <>
               <div className={styles.settingsGroup}>
                 <div className={styles.settingsGroupTitle}>List typography</div>
-                <div className={styles.settingsRow}>
-                  <span className={styles.settingsLabel}>Font size</span>
-                  <input
-                    type="number"
-                    className={styles.settingsInput}
-                    value={settings.fontSize}
-                    min={10}
-                    max={20}
-                    onChange={(e) => update({ fontSize: Number(e.target.value) })}
-                  />
-                </div>
-                <div className={styles.settingsRow}>
-                  <span className={styles.settingsLabel}>Row height</span>
-                  <input
-                    type="number"
-                    className={styles.settingsInput}
-                    value={settings.rowHeight}
-                    min={18}
-                    max={40}
-                    onChange={(e) => update({ rowHeight: Number(e.target.value) })}
-                  />
-                </div>
+                <NumberSetting
+                  label="Font size"
+                  value={settings.fontSize}
+                  range={FONT_SIZE_RANGE}
+                  onCommit={(fontSize) => update({ fontSize })}
+                />
+                <NumberSetting
+                  label="Row height"
+                  value={settings.rowHeight}
+                  range={ROW_HEIGHT_RANGE}
+                  onCommit={(rowHeight) => update({ rowHeight })}
+                />
                 <div className={styles.settingsRow}>
                   <span className={styles.settingsLabel}>List font</span>
                   <select
@@ -282,6 +382,7 @@ export function SettingsDialog({ onClose }: SettingsDialogProps): React.JSX.Elem
                   <input
                     className={`${styles.settingsInput} ${styles.inputWide}`}
                     value={settings.shell}
+                    spellCheck={false}
                     onChange={(e) => update({ shell: e.target.value })}
                   />
                 </div>

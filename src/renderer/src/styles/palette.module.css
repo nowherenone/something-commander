@@ -88,6 +88,16 @@
 .path {
   font-family: var(--font-mono);
   font-size: var(--font-size-small);
+  /* Long paths lose their head, not their tail: the folder name at the end
+     is what tells two entries apart. (The text itself stays left-to-right —
+     it is wrapped in <bdi>.) */
+  direction: rtl;
+  text-align: left;
+}
+
+.path > bdi {
+  unicode-bidi: isolate;
+  direction: ltr;
 }
 
 .chord {
@@ -153,7 +163,9 @@
   font-size: var(--font-size-small);
 }
 
+/* The list is the only thing that scrolls on the Keyboard tab: it shrinks
+   with the window so the dialog body never needs a second scrollbar. */
 .kbScroll {
-  max-height: 46vh;
+  max-height: max(96px, min(46vh, calc(85vh - 300px)));
   overflow-y: auto;
 }

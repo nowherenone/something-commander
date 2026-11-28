@@ -2,11 +2,27 @@ import * as path from 'path'
 import * as fs from 'fs/promises'
 import * as fsSync from 'fs'
 import * as os from 'os'
-import tar from 'tar'
+import * as tar from 'tar'
 import type { ArchiveDriver, ArchiveEntry } from '../driver'
 import type { SourceAccess } from '../plugin-reader'
 
 // ─── Shared read logic ─────────────────────────────────────────────────────────
+
+/**
+ * The path the rest of the app uses for a tar member. `tar czf x.tgz .`
+ * stores every member as `./name`; without this the panel showed one folder
+ * called "." holding the real content. Leading `./` (repeated), leading `/`
+ * and backslashes are folded away; the root entry itself (`.` / `./`) is ''.
+ */
+export function normalizeTarPath(raw: string): string {
+  let p = raw.replace(/\\/g, '/')
+  for (;;) {
+    if (p.startsWith('./')) p = p.slice(2)
+    else if (p.startsWith('/')) p = p.slice(1)
+    else break
+  }
+  return p === '.' ? '' : p
+}
 
 /** Read TAR entries by piping the source stream into tar.list(). */
 async function tarReadEntries(source: SourceAccess): Promise<ArchiveEntry[]> {
@@ -14,7 +30,9 @@ async function tarReadEntries(source: SourceAccess): Promise<ArchiveEntry[]> {
   const listStream = tar.list({
     onentry: (entry) => {
       const isDir = entry.type === 'Directory' || entry.path.endsWith('/')
-      const entryPath = isDir && !entry.path.endsWith('/') ? entry.path + '/' : entry.path
+      const clean = normalizeTarPath(entry.path)
+      if (!clean) return // the archive root ("./") is not an entry
+      const entryPath = isDir && !clean.endsWith('/') ? clean + '/' : clean
       entries.push({
         path: entryPath,
         size: entry.size ?? 0,
@@ -79,10 +97,15 @@ async function tarExtract(
   try {
     if (signal?.aborted) return { success: false, error: 'Cancelled', count: 0 }
     await fs.mkdir(destDir, { recursive: true })
+    // Members are matched by their normalized path: the archive may store
+    // them as "./name" while the app addresses them as "name".
     const filter = entryPath
       ? entryPath.endsWith('/')
-        ? (p: string): boolean => p.startsWith(entryPath)
-        : (p: string): boolean => p === entryPath
+        ? (p: string): boolean => {
+            const n = normalizeTarPath(p)
+            return n.startsWith(entryPath) || n + '/' === entryPath
+          }
+        : (p: string): boolean => normalizeTarPath(p) === entryPath
       : undefined
 
     const isSingleFile = !!entryPath && !entryPath.endsWith('/')
@@ -182,19 +205,81 @@ async function tarExtract(
   }
 }
 
-/** Collect all relative file paths under a directory (for tar.c). */
-async function gatherRelativePaths(dir: string, base = dir): Promise<string[]> {
-  const result: string[] = []
-  const entries = await fs.readdir(dir, { withFileTypes: true })
-  for (const entry of entries) {
-    const full = path.join(dir, entry.name)
-    if (entry.isDirectory()) {
-      result.push(...await gatherRelativePaths(full, base))
-    } else {
-      result.push(path.relative(base, full).replace(/\\/g, '/'))
+/**
+ * Why a tar cannot be unpacked and repacked without losing something, or
+ * null when it can. Only plain files, directories and symlinks survive the
+ * round trip; a member that would land outside the scratch folder is refused
+ * as well.
+ */
+async function tarRewriteProblem(archivePath: string): Promise<string | null> {
+  let problem: string | null = null
+  await tar.list({
+    file: archivePath,
+    onentry: (entry) => {
+      if (problem) return
+      const type = String(entry.type)
+      if (type !== 'File' && type !== 'OldFile' && type !== 'Directory' && type !== 'SymbolicLink') {
+        problem = `it contains "${entry.path}" (${type}), which cannot be preserved`
+        return
+      }
+      const clean = normalizeTarPath(entry.path)
+      if (clean.split('/').includes('..')) {
+        problem = `it contains "${entry.path}", which points outside the archive`
+      }
     }
+  })
+  return problem
+}
+
+function isGzipTar(archivePath: string): boolean {
+  const lower = archivePath.toLowerCase()
+  return lower.endsWith('.tar.gz') || lower.endsWith('.tgz')
+}
+
+/**
+ * Change a tar by unpacking it into a scratch folder, letting `mutate` edit
+ * that folder, and packing it again. Everything that was in the archive is
+ * kept — empty directories included — and the new archive replaces the old
+ * one only after it was written completely (temp file + rename), so a failure
+ * leaves the original untouched. Refuses when a faithful rewrite is impossible.
+ */
+async function rewriteTar(
+  archivePath: string,
+  mutate: (scratchDir: string) => Promise<void>
+): Promise<void> {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'sc-taradd-'))
+  const tmpArchive = `${archivePath}.${process.pid}.${Date.now()}.tmp`
+  try {
+    const archiveExists = await fs.access(archivePath).then(() => true).catch(() => false)
+    if (archiveExists) {
+      const problem = await tarRewriteProblem(archivePath)
+      if (problem) {
+        throw new Error(`This archive cannot be changed safely: ${problem}. Unpack it, change the files and pack it again.`)
+      }
+      await tar.extract({ file: archivePath, cwd: tmpDir })
+    }
+
+    await mutate(tmpDir)
+
+    // Top-level names: tar walks each directory itself, so nested and EMPTY
+    // directories are written too (listing only files lost them).
+    const top = await fs.readdir(tmpDir)
+    if (top.length === 0) return
+    await tar.c({ file: tmpArchive, cwd: tmpDir, gzip: isGzipTar(archivePath), portable: false }, top)
+    await fs.rename(tmpArchive, archivePath)
+  } finally {
+    await fs.unlink(tmpArchive).catch(() => {})
+    await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {})
   }
-  return result
+}
+
+/** `entryPath` as a location inside `scratchDir`; throws when it would escape it. */
+function scratchTarget(scratchDir: string, entryPath: string): string {
+  const parts = entryPath.replace(/\\/g, '/').split('/').filter(Boolean)
+  if (parts.length === 0 || parts.some((p) => p === '..' || p === '.')) {
+    throw new Error(`Invalid name: ${entryPath}`)
+  }
+  return path.join(scratchDir, ...parts)
 }
 
 // ─── TarDriver (.tar, .tar.gz, .tgz) — writable ───────────────────────────────
@@ -212,40 +297,33 @@ export class TarDriver implements ArchiveDriver {
     entryPath: string,
     stream: NodeJS.ReadableStream
   ): Promise<{ success: boolean; bytesWritten: number; error?: string }> {
-    const isGzip = archivePath.toLowerCase().endsWith('.tar.gz') || archivePath.toLowerCase().endsWith('.tgz')
-    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'sc-taradd-'))
     try {
-      // If archive already exists, extract its contents into tmpDir first
-      const archiveExists = await fs.access(archivePath).then(() => true).catch(() => false)
-      if (archiveExists) {
-        await tar.extract({ file: archivePath, cwd: tmpDir })
-      }
-
-      // Write incoming stream to the correct path within tmpDir
-      const destFile = path.join(tmpDir, ...entryPath.split('/').filter(Boolean))
-      await fs.mkdir(path.dirname(destFile), { recursive: true })
-      const bytesWritten = await new Promise<number>((resolve, reject) => {
-        let bytes = 0
-        const dest = fsSync.createWriteStream(destFile)
-        stream.on('data', (chunk: Buffer) => { bytes += chunk.length })
-        stream.on('error', reject)
-        dest.on('error', reject)
-        dest.on('finish', () => resolve(bytes))
-        stream.pipe(dest)
+      let bytesWritten = 0
+      await rewriteTar(archivePath, async (scratchDir) => {
+        const destFile = scratchTarget(scratchDir, entryPath)
+        await fs.mkdir(path.dirname(destFile), { recursive: true })
+        bytesWritten = await new Promise<number>((resolve, reject) => {
+          let bytes = 0
+          const dest = fsSync.createWriteStream(destFile)
+          stream.on('data', (chunk: Buffer) => { bytes += chunk.length })
+          stream.on('error', reject)
+          dest.on('error', reject)
+          dest.on('finish', () => resolve(bytes))
+          stream.pipe(dest)
+        })
       })
-
-      // Rebuild the archive from tmpDir
-      const relPaths = await gatherRelativePaths(tmpDir)
-      if (relPaths.length > 0) {
-        await tar.c({ file: archivePath, cwd: tmpDir, gzip: isGzip }, relPaths)
-      }
-
       return { success: true, bytesWritten }
     } catch (err) {
-      return { success: false, bytesWritten: 0, error: String(err) }
-    } finally {
-      await fs.rm(tmpDir, { recursive: true, force: true })
+      // The incoming stream must not be left dangling when the archive was refused.
+      ;(stream as { resume?: () => void }).resume?.()
+      return { success: false, bytesWritten: 0, error: err instanceof Error ? err.message : String(err) }
     }
+  }
+
+  async addDirectory(archivePath: string, dirPath: string): Promise<void> {
+    await rewriteTar(archivePath, async (scratchDir) => {
+      await fs.mkdir(scratchTarget(scratchDir, dirPath), { recursive: true })
+    })
   }
 }
 

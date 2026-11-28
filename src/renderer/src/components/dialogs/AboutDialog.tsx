@@ -1,6 +1,8 @@
 import React from 'react'
 import { Modal } from '../primitives/Modal'
 import styles from '../../styles/dialogs.module.css'
+import { useKeybindingsStore, type Keybinding } from '../../stores/keybindings-store'
+import { chordFor } from '../../commands/catalog'
 
 declare const __APP_VERSION__: string
 
@@ -9,22 +11,45 @@ declare const __APP_VERSION__: string
  * the shortcut table answers "what can I do here" for newcomers (the app's
  * only in-product help), so it lives here rather than in a separate dialog.
  */
-const HELP_SHORTCUTS: ReadonlyArray<readonly [string, string]> = [
-  ['F5 / F6', 'Copy / Move to other panel'],
-  ['F7 / F8', 'New folder / Delete'],
-  ['F2', 'Rename'],
-  ['F3 / F4', 'View / Edit file'],
-  ['Tab', 'Switch panel'],
-  ['Space / Insert', 'Select files'],
-  ['Ctrl+C', 'Copy selected names'],
-  ['Alt+F7', 'Search']
+/**
+ * Help rows: commands (their CURRENT chords, so a rebinding shows here too)
+ * and the fixed list keys. A command left without a key is left out.
+ */
+const HELP_ROWS: ReadonlyArray<{ actions: readonly string[]; fixed?: string; desc: string }> = [
+  { actions: ['copy', 'move'], desc: 'Copy / Move to other panel' },
+  { actions: ['mkdir', 'delete'], desc: 'New folder / Delete' },
+  { actions: ['rename'], desc: 'Rename' },
+  { actions: ['view', 'edit'], desc: 'View / Edit file' },
+  { actions: [], fixed: 'Tab', desc: 'Switch panel' },
+  { actions: [], fixed: 'Space / Insert', desc: 'Select files' },
+  { actions: ['copyNames'], desc: 'Copy selected names' },
+  { actions: ['search'], desc: 'Search' },
+  { actions: ['commandPalette'], desc: 'Command palette (every command)' },
+  { actions: [], fixed: 'Alt', desc: 'Menu bar (or Alt + first letter of a menu)' }
 ]
+
+/** The help table for the given bindings: [keys, description] rows. */
+export function helpShortcuts(bindings: ReadonlyArray<Keybinding>): Array<readonly [string, string]> {
+  const rows: Array<readonly [string, string]> = []
+  for (const row of HELP_ROWS) {
+    if (row.fixed) {
+      rows.push([row.fixed, row.desc])
+      continue
+    }
+    const keys = row.actions.map((a) => chordFor(a, bindings))
+    if (keys.every((k) => !k)) continue
+    rows.push([keys.map((k) => k || '—').join(' / '), row.desc])
+  }
+  return rows
+}
 
 interface AboutDialogProps {
   onClose: () => void
 }
 
 export function AboutDialog({ onClose }: AboutDialogProps): React.JSX.Element {
+  const bindings = useKeybindingsStore((s) => s.bindings)
+  const shortcuts = helpShortcuts(bindings)
   return (
     <Modal
       id="about"
@@ -50,8 +75,8 @@ export function AboutDialog({ onClose }: AboutDialogProps): React.JSX.Element {
           <div className={styles.settingsGroupTitle}>Shortcuts</div>
           <table className={styles.dataTable}>
             <tbody>
-              {HELP_SHORTCUTS.map(([key, desc]) => (
-                <tr key={key}>
+              {shortcuts.map(([key, desc]) => (
+                <tr key={desc}>
                   <td className={styles.aboutKey}>{key}</td>
                   <td className={styles.mutedText}>{desc}</td>
                 </tr>

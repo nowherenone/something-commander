@@ -304,7 +304,7 @@ class ArchivePlugin implements BrowsePlugin {
   }
 
   getSupportedOperations(): PluginOperation[] {
-    return ['copy', 'delete', 'rename', 'move']
+    return ['copy', 'delete', 'rename', 'move', 'createDirectory']
   }
 
   async executeOperation(op: OperationRequest): Promise<OperationResult> {
@@ -395,6 +395,39 @@ class ArchivePlugin implements BrowsePlugin {
       return { success: errors.length === 0, errors: errors.length > 0 ? errors : undefined }
     }
 
+    // ── createDirectory (F7 inside an archive) ──────────────────────────────
+    if (op.op === 'createDirectory') {
+      const fail = (message: string): OperationResult => ({
+        success: false,
+        errors: [{ entryId: op.parentLocationId, message }]
+      })
+      const [archivePath, parentInternal] = parseLocation(op.parentLocationId)
+      const name = (op.name || '').trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
+      if (!name || name.split('/').some((part) => part === '' || part === '.' || part === '..')) {
+        return fail('Enter a valid folder name')
+      }
+      if (isRemoteArchivePath(archivePath)) return fail(readOnlyReason(archivePath))
+      const driver = getDriver(archivePath)
+      if (!driver) return fail('Unsupported archive format')
+      if (!driver.addDirectory) return fail('This archive format does not support creating folders')
+      const parent = parentInternal.replace(/\\/g, '/').replace(/^\/+/, '')
+      const dirPath = (parent && !parent.endsWith('/') ? parent + '/' : parent) + name + '/'
+      try {
+        const existing = await driver.readEntries(await this.resolveSource(archivePath))
+        const asFile = dirPath.slice(0, -1)
+        if (existing.some((e) => e.path === asFile && !e.isDirectory)) {
+          return fail(`A file named "${name}" already exists here`)
+        }
+        if (existing.some((e) => e.path === dirPath || e.path.startsWith(dirPath))) {
+          return fail(`A folder named "${name}" already exists here`)
+        }
+        await driver.addDirectory(archivePath, dirPath)
+      } catch (err) {
+        return fail(err instanceof Error ? err.message : String(err))
+      }
+      return { success: true }
+    }
+
     // ── move (within same archive) ──────────────────────────────────────────
     if (op.op === 'move') {
       if (op.destinationPluginId !== 'archive') {
@@ -419,7 +452,7 @@ class ArchivePlugin implements BrowsePlugin {
 
     return {
       success: false,
-      errors: [{ entryId: '', message: `Operation "${op.op}" not supported on archives` }]
+      errors: [{ entryId: '', message: `Operation "${(op as { op: string }).op}" not supported on archives` }]
     }
   }
 

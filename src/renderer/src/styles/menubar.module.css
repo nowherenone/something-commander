@@ -53,6 +53,11 @@
   z-index: var(--z-menu);
   padding: var(--space-2);
   -webkit-app-region: no-drag;
+  /* Never taller than the window below the menu bar: a long menu scrolls
+     instead of running off-screen at small window sizes. */
+  max-height: calc(100vh - var(--menubar-height, 30px) - var(--space-4) - 6px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .menuAction {

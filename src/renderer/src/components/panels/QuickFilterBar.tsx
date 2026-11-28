@@ -7,7 +7,7 @@ import styles from '../../styles/quickfilter.module.css'
 /**
  * Quick filter (Ctrl+S, or Ctrl+Alt+letter to start with that letter): narrows
  * the listing to names containing the typed text. The arrows keep driving the
- * file list while typing; Enter returns to the list with the filter kept, Esc
+ * file list while typing; Enter opens the cursor row (filter kept), Esc
  * clears it.
  */
 export function QuickFilterBar({ panelId }: { panelId: PanelId }): React.JSX.Element | null {
@@ -59,15 +59,22 @@ export function QuickFilterBar({ panelId }: { panelId: PanelId }): React.JSX.Ele
         e.preventDefault()
         e.stopPropagation()
         clear()
-      } else if (e.key === 'Enter') {
+      } else if (e.key === 'Enter' && !e.ctrlKey && !e.altKey && !e.metaKey) {
+        // Total Commander: Enter in the quick filter opens the row under the
+        // cursor (a folder, a file, a bookmark on the Filesystems page) in
+        // ONE press. The filter stays; the keyboard goes back to the list and
+        // the same Enter is handed to it.
         e.preventDefault()
         e.stopPropagation()
         inputRef.current?.blur()
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', shiftKey: e.shiftKey }))
       } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
         e.preventDefault()
         const t = store.getActiveTab(panelId)
         store.setCursor(panelId, t.cursorIndex + (e.key === 'ArrowUp' ? -1 : 1))
-      } else if (e.key === 'Tab') {
+      } else if (e.key === 'Tab' && !e.ctrlKey && !e.altKey && !e.metaKey) {
+        // Plain Tab switches panels. Ctrl+Tab is "next tab": it is left alone
+        // so the panel shortcuts handle it.
         e.preventDefault()
         e.stopPropagation()
         inputRef.current?.blur()

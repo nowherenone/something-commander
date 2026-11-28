@@ -3,8 +3,8 @@
  * Registered in App.tsx; bound in keybindings-store.
  */
 import { useAppStore, type PanelId } from '../stores/app-store'
-import { usePanelStore, parentOffset } from '../stores/panel-store'
-import type { SortField } from '../utils/sort'
+import { usePanelStore, parentOffset, homeBookmarks } from '../stores/panel-store'
+import { nextSortConfig, type SortField } from '../utils/sort'
 
 const active = (): PanelId => useAppStore.getState().activePanel
 const other = (id: PanelId): PanelId => (id === 'left' ? 'right' : 'left')
@@ -33,7 +33,15 @@ export function openInPanel(target: PanelId): void {
   const from = active()
   const fromTab = panels().getActiveTab(from)
   if (target !== from) {
-    const entry = fromTab.entries[fromTab.cursorIndex - parentOffset(fromTab)]
+    const idx = fromTab.cursorIndex - parentOffset(fromTab)
+    const entry = fromTab.entries[idx]
+    // Home page: the rows after the drives are bookmarks — open the folder
+    // the bookmark points at, not the Filesystems page itself.
+    const bookmark = entry ? undefined : homeBookmarks(fromTab)[idx - fromTab.entries.length]
+    if (bookmark) {
+      void panels().navigateWithPlugin(target, bookmark.pluginId || 'local-filesystem', bookmark.path)
+      return
+    }
     const locationId = entry?.isContainer ? entry.id : fromTab.locationId
     void panels().navigateWithPlugin(target, fromTab.pluginId, locationId)
   } else {
@@ -44,9 +52,7 @@ export function openInPanel(target: PanelId): void {
 
 function sortBy(field: SortField): void {
   const id = active()
-  const { sortConfig } = panels().getActiveTab(id)
-  const direction = sortConfig.field === field && sortConfig.direction === 'asc' ? 'desc' : 'asc'
-  panels().setSort(id, { field, direction })
+  panels().setSort(id, nextSortConfig(panels().getActiveTab(id).sortConfig, field))
 }
 
 export const panelCommands = {

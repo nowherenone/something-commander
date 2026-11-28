@@ -1,4 +1,4 @@
-import { app, shell, BrowserWindow, Menu } from 'electron'
+import { app, shell, BrowserWindow, Menu, ipcMain } from 'electron'
 // Must be set before app is ready so dev and production builds share the same userData path
 app.setName('something-commander')
 import { join } from 'path'
@@ -15,8 +15,23 @@ import { loadAllPlugins } from './plugins/plugin-loader'
 import { initializeUpdater } from './updater'
 import { loadWindowState, saveWindowState } from './window-state'
 
+/** Close handshake channels — the same literals as preload/index.ts. */
+const APP_FLUSH_STATE = 'app:flush-state'
+const APP_STATE_FLUSHED = 'app:state-flushed'
+/** How long a closing window waits for the renderer to save its state. */
+const FLUSH_TIMEOUT_MS = 1500
+
+/** Set by before-quit: a close that the handshake held belongs to a quit. */
+let quitRequested = false
+app.on('before-quit', () => {
+  quitRequested = true
+})
+
 function createWindow(): BrowserWindow {
   const restored = loadWindowState()
+  /** The renderer answered (or timed out): let the next close through. */
+  let stateFlushed = false
+  let flushPending = false
 
   const mainWindow = new BrowserWindow({
     width: restored.width,
@@ -50,9 +65,35 @@ function createWindow(): BrowserWindow {
   }
   mainWindow.on('resize', scheduleBoundsSave)
   mainWindow.on('move', scheduleBoundsSave)
-  mainWindow.on('close', () => {
+  mainWindow.on('close', (event) => {
     if (saveBoundsTimer) clearTimeout(saveBoundsTimer)
     saveWindowState(mainWindow)
+    // Close handshake: hold the first close until the renderer has written
+    // its pending state (layout persistence saves on a debounce — a quit
+    // within it used to lose the last navigation, tab, cursor and active
+    // panel). Bounded by a timeout so a hung renderer cannot block quitting.
+    if (stateFlushed) return
+    const contents = mainWindow.webContents
+    if (contents.isDestroyed() || contents.isCrashed()) return
+    event.preventDefault()
+    if (flushPending) return
+    flushPending = true
+    const finish = (): void => {
+      clearTimeout(timer)
+      ipcMain.removeListener(APP_STATE_FLUSHED, onFlushed)
+      stateFlushed = true
+      flushPending = false
+      if (mainWindow.isDestroyed()) return
+      // A quit (F10, Cmd+Q, app.quit) was cancelled by preventDefault: resume it.
+      if (quitRequested) app.quit()
+      else mainWindow.close()
+    }
+    const onFlushed = (e: Electron.IpcMainEvent): void => {
+      if (e.sender === contents) finish()
+    }
+    const timer = setTimeout(finish, FLUSH_TIMEOUT_MS)
+    ipcMain.on(APP_STATE_FLUSHED, onFlushed)
+    contents.send(APP_FLUSH_STATE)
   })
 
   // Forward renderer console messages to main process stdout

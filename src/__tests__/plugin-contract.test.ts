@@ -287,9 +287,17 @@ describe.each(FIXTURES)('plugin contract: $name', (def) => {
   })
 
   it('fails loudly when asked to enumerate something that is not there', async () => {
-    await expect(
-      h.manager.enumerateFiles(fx.pluginId, [joinLocation(fx.pluginId, fx.root, 'no-such-dir', true)], '/dest')
-    ).rejects.toThrow()
+    // Either the whole scan rejects, or (local filesystem: one unreadable
+    // item must not abort a multi-item operation) the missing item comes
+    // back flagged with a scanError — never as something to copy.
+    const run = h.manager.enumerateFiles(fx.pluginId, [joinLocation(fx.pluginId, fx.root, 'no-such-dir', true)], '/dest')
+    const outcome = await run.then((items) => items, (err: unknown) => err)
+    if (Array.isArray(outcome)) {
+      expect(outcome.length).toBeGreaterThan(0)
+      for (const item of outcome) expect((item as { scanError?: string }).scanError).toBeTruthy()
+    } else {
+      expect(outcome).toBeInstanceOf(Error)
+    }
   })
 
   // ── write side ──────────────────────────────────────────────────────────

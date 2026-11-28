@@ -43,6 +43,14 @@ export interface FileOperation {
   destinationFileName?: string
   /** Delete only: bypass the trash even where one exists (Shift+Delete). */
   permanent?: boolean
+  /**
+   * What the user asked for when it is not a plain copy: packing into /
+   * unpacking from an archive run as a `copy`, but must read as Pack / Unpack
+   * in the dialog title and the completion toast.
+   */
+  kind?: 'pack' | 'unpack'
+  /** 1-based number of the file currently being processed ("File 2 of 3"). */
+  currentFileNumber?: number
   status: 'enumerating' | 'queued' | 'running' | 'done' | 'error' | 'cancelled'
   // File tree (populated after enumeration)
   fileList: FileItem[]
@@ -80,7 +88,7 @@ interface OperationsState {
       | 'destinationDisplay'
       | 'destinationLocationId'
       | 'destinationPluginId'
-    > & { destinationFileName?: string; permanent?: boolean }
+    > & { destinationFileName?: string; permanent?: boolean; kind?: 'pack' | 'unpack' }
   ) => string
   updateOperation: (id: string, update: Partial<FileOperation>) => void
   removeOperation: (id: string) => void
@@ -107,6 +115,7 @@ export const useOperationsStore = create<OperationsState>((set, get) => ({
       currentFileIndex: 0,
       currentFileSize: 0,
       currentFileCopied: 0,
+      currentFileNumber: 0,
       totalFiles: 0,
       totalBytes: 0,
       processedFiles: 0,

@@ -1,6 +1,7 @@
 /**
- * Local-filesystem enumerate on a real temp dir: symlink cycles terminate,
- * and an unreadable source fails the scan instead of "copying" nothing.
+ * Local-filesystem enumerate on a real temp dir: symbolic links are single
+ * items (never walked into, so cycles cannot happen), and an unreadable item
+ * is reported on its own instead of "copying" nothing — or aborting the rest.
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import * as os from 'os'
@@ -62,17 +63,18 @@ describe('LocalFilesystemPlugin.enumerateFiles', () => {
     expect(s3root[0].destPath).toBe('conn::a.txt')
   })
 
-  posixOnly('terminates on a symlink cycle and still lists the real content once', async () => {
+  posixOnly('never walks into a symlink: a cycle is one link item, not a loop', async () => {
     await fs.mkdir(path.join(tmp, 'top', 'sub'), { recursive: true })
     await fs.writeFile(path.join(tmp, 'top', 'sub', 'f.txt'), 'f')
     await fs.symlink(path.join(tmp, 'top'), path.join(tmp, 'top', 'sub', 'loop')) // → ancestor
     await fs.symlink('.', path.join(tmp, 'top', 'self')) // → itself
 
     const items = await plugin.enumerateFiles([path.join(tmp, 'top')], '/dest')
-    expect(rels(items)).toEqual(['top/', 'top/sub/', 'top/sub/f.txt'])
+    expect(rels(items)).toEqual(['top/', 'top/self', 'top/sub/', 'top/sub/f.txt', 'top/sub/loop'])
+    expect(items.filter((i) => i.isSymlink).map((i) => i.relativePath).sort()).toEqual(['top/self', 'top/sub/loop'])
   })
 
-  posixOnly('follows a directory symlink that is not a cycle', async () => {
+  posixOnly('a directory symlink is one link item; a file link is copied as content only to a link-less plugin', async () => {
     await fs.mkdir(path.join(tmp, 'elsewhere'))
     await fs.writeFile(path.join(tmp, 'elsewhere', 'x.txt'), 'x')
     await fs.mkdir(path.join(tmp, 'top'))
@@ -80,8 +82,17 @@ describe('LocalFilesystemPlugin.enumerateFiles', () => {
     await fs.symlink(path.join(tmp, 'elsewhere', 'x.txt'), path.join(tmp, 'top', 'file-link'))
 
     const items = await plugin.enumerateFiles([path.join(tmp, 'top')], '/dest')
-    expect(rels(items)).toEqual(['top/', 'top/file-link', 'top/link/', 'top/link/x.txt'])
-    expect(items.find((i) => i.relativePath === 'top/file-link')!.size).toBe(1)
+    expect(rels(items)).toEqual(['top/', 'top/file-link', 'top/link'])
+    expect(items.every((i) => i.relativePath === 'top' || i.isSymlink)).toBe(true)
+
+    const toSftp = await plugin.enumerateFiles([path.join(tmp, 'top')], 'u@h:22::/x', {
+      operation: 'copy',
+      destinationPluginId: 'sftp'
+    })
+    const fileLink = toSftp.find((i) => i.relativePath === 'top/file-link')!
+    expect(fileLink.isSymlink).toBeFalsy()
+    expect(fileLink.size).toBe(1)
+    expect(toSftp.find((i) => i.relativePath === 'top/link')!.isSymlink).toBe(true)
   })
 
   posixOnly('lists a dangling symlink as a file so the copy step reports it', async () => {
@@ -91,22 +102,28 @@ describe('LocalFilesystemPlugin.enumerateFiles', () => {
     expect(rels(items)).toEqual(['top/', 'top/dangling'])
   })
 
-  it('rejects when a source does not exist', async () => {
-    await expect(plugin.enumerateFiles([path.join(tmp, 'nope')], '/dest')).rejects.toThrow(/ENOENT/)
+  it('flags a source that does not exist instead of aborting the others', async () => {
+    await fs.writeFile(path.join(tmp, 'here.txt'), 'h')
+    const items = await plugin.enumerateFiles([path.join(tmp, 'nope'), path.join(tmp, 'here.txt')], '/dest')
+    expect(items.map((i) => [i.relativePath, !!(i as { scanError?: string }).scanError])).toEqual([
+      ['nope', true],
+      ['here.txt', false]
+    ])
   })
 
-  unprivilegedPosix('rejects when a folder inside the source cannot be read', async () => {
+  unprivilegedPosix('flags a folder inside the source that cannot be read and lists the rest', async () => {
     await fs.mkdir(path.join(tmp, 'top', 'locked'), { recursive: true })
     await fs.writeFile(path.join(tmp, 'top', 'locked', 'secret.txt'), 's')
     await fs.writeFile(path.join(tmp, 'top', 'ok.txt'), 'ok')
     await fs.chmod(path.join(tmp, 'top', 'locked'), 0o000)
 
-    await expect(plugin.enumerateFiles([path.join(tmp, 'top')], '/dest')).rejects.toThrow(
-      /EACCES/
-    )
+    const items = await plugin.enumerateFiles([path.join(tmp, 'top')], '/dest')
+    expect(rels(items)).toEqual(['top/', 'top/locked/', 'top/ok.txt'])
+    const locked = items.find((i) => i.relativePath === 'top/locked') as { scanError?: string }
+    expect(locked.scanError).toMatch(/Permission denied/)
   })
 
-  it('an unreadable source makes the copy operation fail instead of reporting success', async () => {
+  it('an unreadable source makes the copy operation report a failure instead of success', async () => {
     const manager = new PluginManager()
     manager.register(plugin)
     resetOperationState()
@@ -121,8 +138,8 @@ describe('LocalFilesystemPlugin.enumerateFiles', () => {
       destinationPluginId: 'local-filesystem',
       destinationLocationId: path.join(tmp, 'dst')
     })
-    expect(op?.status).toBe('error')
-    expect(op?.error).toMatch(/Failed to scan files/)
+    expect(op?.status).not.toBe('done')
+    expect(op?.failures.map((f) => f.name)).toEqual(['vanished'])
     expect(await fs.readdir(path.join(tmp, 'dst'))).toEqual([])
   })
 })
