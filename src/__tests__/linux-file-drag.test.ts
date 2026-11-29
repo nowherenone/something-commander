@@ -35,4 +35,25 @@ describe('linux file drag payload', () => {
       await fs.rm(dir, { recursive: true, force: true })
     }
   })
+
+  // A Flatpak target (e.g. Telegram with no filesystem access) cannot open a
+  // host path, so the helper must recognise one and export via the portal.
+  const appOf = (arg: string): string | null => {
+    const result = spawnSync('python3', [script, '--app-of', arg], { encoding: 'utf8' })
+    expect(result.status).toBe(0)
+    return (JSON.parse(result.stdout) as { app: string | null }).app
+  }
+
+  it.skipIf(process.platform !== 'linux')('recognises a sandboxed drop target by its Flatpak app id', () => {
+    expect(
+      appOf('cgroup:0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-flatpak-org.telegram.desktop-688317.scope')
+    ).toBe('org.telegram.desktop')
+    expect(appOf('info:[Application]\nname=org.telegram.desktop\nruntime=runtime/org.gnome.Platform/x86_64/51\n')).toBe(
+      'org.telegram.desktop'
+    )
+    expect(appOf('cgroup:0::/user.slice/user-1000.slice/session-2.scope')).toBeNull()
+    expect(appOf('info:[Instance]\nname=not-the-app\n')).toBeNull()
+    // This test runner is not sandboxed: its drops keep the real paths.
+    expect(appOf(String(process.pid))).toBeNull()
+  })
 })
