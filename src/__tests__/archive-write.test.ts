@@ -132,7 +132,8 @@ describe('ArchivePlugin write operations', () => {
       expect(result[0].relativePath).toBe('readme.txt')
       expect(result[0].size).toBe(5)
       expect(result[0].isDirectory).toBe(false)
-      expect(result[0].destPath).toBe(path.join('/dest', 'readme.txt'))
+      // The destination's own separator is kept (a '/' folder may be remote).
+      expect(result[0].destPath).toBe('/dest/readme.txt')
     })
 
     it('enumerates a directory recursively', async () => {

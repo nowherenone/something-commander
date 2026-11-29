@@ -12,7 +12,7 @@ permissions:
 jobs:
   # Single gate: unit + visual must pass before any platform build
   test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 
@@ -60,9 +60,9 @@ jobs:
         include:
           - os: windows-latest
             platform: win
-          - os: ubuntu-latest
+          - os: ubuntu-24.04
             platform: mac
-          - os: ubuntu-latest
+          - os: ubuntu-24.04
             platform: linux
 
     runs-on: ${{ matrix.os }}
@@ -133,7 +133,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-24.04, windows-latest]
 
     runs-on: ${{ matrix.os }}
 
@@ -148,7 +148,7 @@ jobs:
         run: npm install
 
       - name: Install Playwright Chromium
-        run: npx playwright install chromium ${{ matrix.os == 'ubuntu-latest' && '--with-deps' || '' }}
+        run: npx playwright install chromium ${{ matrix.os == 'ubuntu-24.04' && '--with-deps' || '' }}
 
       - name: Update snapshots
         run: npm run test:e2e:update

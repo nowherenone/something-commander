@@ -171,7 +171,8 @@ describe('copy', () => {
   })
 
   it('counts failures in items the user selected', async () => {
-    if (process.getuid?.() === 0) return // root ignores permissions
+    // Root ignores permissions; on Windows chmod cannot make a folder read-only.
+    if (process.getuid?.() === 0 || process.platform === 'win32') return
     await fs.writeFile(p('src', 'a.txt'), 'a')
     await fs.mkdir(p('src', 'd'))
     await fs.writeFile(p('src', 'd', 'x.txt'), 'x')

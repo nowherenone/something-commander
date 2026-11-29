@@ -261,7 +261,8 @@ describe('local createDirectory', () => {
   })
 
   it('reports a read-only parent as a failure', async () => {
-    if (process.getuid?.() === 0) return // root ignores permissions
+    // Root ignores permissions; on Windows chmod cannot make a folder read-only.
+    if (process.getuid?.() === 0 || process.platform === 'win32') return
     await fs.mkdir(p('ro'))
     await fs.chmod(p('ro'), 0o555)
     try {
