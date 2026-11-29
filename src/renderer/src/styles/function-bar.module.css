@@ -1,7 +1,7 @@
 .bar {
   display: flex;
   height: var(--fnbar-height);
-  background: var(--bg-secondary);
+  background: var(--bg-bar);
   border-top: var(--border-width) solid var(--border-subtle);
   flex-shrink: 0;
   padding: var(--space-2) var(--space-3);
@@ -17,7 +17,7 @@
   border: var(--border-width) solid transparent;
   border-radius: var(--radius-xs);
   background: transparent;
-  color: var(--text-secondary);
+  color: var(--text-bar);
   font-family: var(--font-ui);
   font-size: var(--font-size-small);
   font-weight: var(--font-weight-medium);
@@ -28,9 +28,12 @@
 }
 
 .fnButton:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
-  border-color: var(--border-subtle);
+  background: var(--bg-bar-hover);
+  color: var(--text-bar-strong);
+}
+
+.fnButton:hover .fnLabel {
+  color: var(--text-bar-strong);
 }
 
 .fnButton:active {
@@ -52,8 +55,8 @@
   height: 18px;
   padding: 0 var(--space-2);
   border-radius: var(--radius-xs);
-  background: var(--bg-tertiary);
-  color: var(--text-primary);
+  background: var(--bg-keycap);
+  color: var(--text-keycap);
   font-family: var(--font-mono);
   font-size: var(--font-size-tiny);
   font-weight: var(--font-weight-semibold);
@@ -65,12 +68,38 @@
 }
 
 .fnButton:hover .fnKey {
-  background: var(--bg-elevated);
+  background: var(--bg-keycap-hover);
 }
 
 .fnLabel {
-  color: var(--text-secondary);
+  color: var(--text-bar);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* ── Narrow windows: tighten first, then fall back to keycaps only (the
+   button keeps a title tooltip). Labels never ellipsize mid-word. ── */
+@media (max-width: 900px) {
+  .bar {
+    padding: var(--space-2) var(--space-1);
+    gap: 0;
+  }
+
+  .fnButton {
+    gap: var(--space-2);
+    padding: 0 var(--space-1);
+    font-size: var(--font-size-tiny);
+  }
+
+  .fnKey {
+    min-width: 0;
+    padding: 0 var(--space-1);
+  }
+}
+
+@media (max-width: 680px) {
+  .fnLabel {
+    display: none;
+  }
 }

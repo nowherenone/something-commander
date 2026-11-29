@@ -2,9 +2,10 @@ import React, { useState, useEffect, useRef } from 'react'
 import type { Entry } from '@shared/types'
 import { formatSize } from '../../utils/format'
 import { useSizeFormat } from '../../stores/settings-store'
-import { useOverlayStore } from '../../stores/overlay-store'
+import { Modal } from '../primitives/Modal'
 import { EntryIcon } from '../icons'
 import styles from '../../styles/dialogs.module.css'
+import { TailPath } from '../primitives/TailPath'
 
 interface ArchiveFormat {
   label: string
@@ -18,7 +19,11 @@ interface ConfirmOperationProps {
   entries: Entry[]
   sourceDir: string
   destDir: string
-  onConfirm: (destDir: string) => void
+  /** Delete only: items go to the OS trash rather than being erased. */
+  toTrash?: boolean
+  /** Dialog title when it is not just the operation name ("Copy in place"). */
+  title?: string
+  onConfirm: (destDir: string) => void | Promise<void>
   onCancel: () => void
 }
 
@@ -27,6 +32,8 @@ export function ConfirmOperation({
   entries,
   sourceDir,
   destDir,
+  toTrash,
+  title,
   onConfirm,
   onCancel
 }: ConfirmOperationProps): React.JSX.Element {
@@ -84,8 +91,11 @@ export function ConfirmOperation({
           ? 'To (path or file name):'
           : 'To:'
 
+  // The part a user most often retypes is preselected: the file name (without
+  // extension) for a single file, the archive name when packing.
+  const preselectName = isSingleFileRename || type === 'pack'
   useEffect(() => {
-    if (!isSingleFileRename) return
+    if (!preselectName) return
     const el = destInputRef.current
     if (!el) return
     const v = el.value
@@ -93,15 +103,20 @@ export function ConfirmOperation({
     const start = slash >= 0 ? slash + 1 : 0
     const dot = v.lastIndexOf('.')
     const end = dot > start ? dot : v.length
-    requestAnimationFrame(() => {
+    const select = (): void => {
       el.focus()
       el.setSelectionRange(start, end)
-    })
-  }, [isSingleFileRename])
+    }
+    select()
+    requestAnimationFrame(select)
+  }, [preselectName])
 
   useEffect(() => {
     const handler = (e: KeyboardEvent): void => {
-      if (e.key === 'Enter') {
+      if (e.key === 'Enter' && document.activeElement instanceof HTMLButtonElement) {
+        // Enter presses the focused button — Tab to Cancel, Enter must cancel.
+        e.stopPropagation()
+      } else if (e.key === 'Enter') {
         e.preventDefault()
         e.stopPropagation()
         onConfirm(editDest)
@@ -109,6 +124,22 @@ export function ConfirmOperation({
         e.preventDefault()
         e.stopPropagation()
         onCancel()
+      } else if (
+        (e.key === 'ArrowLeft' || e.key === 'ArrowRight') &&
+        document.activeElement instanceof HTMLButtonElement &&
+        document.activeElement.dataset.confirmButton !== undefined
+      ) {
+        // Left / Right move between Cancel and the default button.
+        const buttons = Array.from(
+          document.querySelectorAll<HTMLButtonElement>('button[data-confirm-button]')
+        )
+        const i = buttons.indexOf(document.activeElement)
+        const next = buttons[(i + (e.key === 'ArrowRight' ? 1 : buttons.length - 1)) % buttons.length]
+        e.preventDefault()
+        e.stopPropagation()
+        next?.focus()
+      } else if (e.key === 'Tab') {
+        // Modal's focus trap handles Tab — it must reach it.
       } else if (!(document.activeElement instanceof HTMLInputElement)) {
         e.stopPropagation()
       }
@@ -117,23 +148,35 @@ export function ConfirmOperation({
     return () => window.removeEventListener('keydown', handler, true)
   }, [editDest, onConfirm, onCancel])
 
-  useEffect(() => {
-    const overlayId = 'confirm-op'
-    useOverlayStore.getState().push({ id: overlayId, onEscape: onCancel })
-    return () => {
-      const o = useOverlayStore.getState()
-      if (o.isTop(overlayId)) o.pop()
-    }
-  }, [onCancel])
-
+  // Rendered through the shared Modal: role=dialog + aria-modal, a focus trap
+  // (Tab used to walk out into the menu bar), focus handed back on close, and
+  // an overlay-store entry so the panels ignore the keyboard meanwhile.
   return (
-    <div className={styles.overlay} onClick={onCancel}>
-      <div
-        className={`${styles.dialog} ${styles.confirmDialog}`}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className={styles.dialogTitle}>{typeLabel}</div>
-        <div className={styles.dialogBody}>
+    <Modal
+      id="confirm-op"
+      onClose={onCancel}
+      title={title ?? typeLabel}
+      width={460}
+      footer={
+        <>
+          <button
+            className={`${styles.btn} ${styles.btnSecondary}`}
+            data-confirm-button="cancel"
+            onClick={onCancel}
+          >
+            Cancel
+          </button>
+          <button
+            className={`${styles.btn} ${type === 'delete' ? styles.btnDanger : styles.btnPrimary}`}
+            data-confirm-button="confirm"
+            onClick={() => onConfirm(editDest)}
+            autoFocus={type === 'delete'}
+          >
+            {typeLabel} (Enter)
+          </button>
+        </>
+      }
+    >
           <div className={styles.confirmSection}>
             <div className={styles.confirmMeta}>
               {type === 'pack' ? 'Pack' : type === 'unpack' ? 'Unpack' : typeLabel}{' '}
@@ -159,7 +202,7 @@ export function ConfirmOperation({
           {type !== 'delete' && (
             <div className={styles.confirmSection}>
               <div className={styles.confirmFieldLabel}>From</div>
-              <div className={styles.confirmPath}>{sourceDir}</div>
+              <TailPath className={styles.confirmPath} path={sourceDir} testId="confirm-from" />
             </div>
           )}
 
@@ -187,35 +230,31 @@ export function ConfirmOperation({
               <input
                 ref={destInputRef}
                 autoFocus
+                spellCheck={false}
                 className={styles.confirmInput}
                 value={editDest}
                 onChange={(e) => setEditDest(e.target.value)}
               />
               {isSingleFileRename && (
                 <p className={styles.settingsHint} style={{ marginTop: 'var(--space-2)' }}>
-                  Edit the file name to copy/move under a new name (same folder is fine).
+                  Edit the name to copy/move under a new name. A bare name goes to the target
+                  folder, a folder path keeps the file&apos;s own name, a relative path starts at the
+                  source folder.
                 </p>
               )}
             </div>
           )}
 
-          {type === 'delete' && (
-            <div className={styles.confirmDanger}>This action cannot be undone.</div>
-          )}
-        </div>
-        <div className={styles.dialogFooter}>
-          <button className={`${styles.btn} ${styles.btnSecondary}`} onClick={onCancel}>
-            Cancel
-          </button>
-          <button
-            className={`${styles.btn} ${type === 'delete' ? styles.btnDanger : styles.btnPrimary}`}
-            onClick={() => onConfirm(editDest)}
-            autoFocus={type === 'delete'}
-          >
-            {typeLabel} (Enter)
-          </button>
-        </div>
-      </div>
-    </div>
+          {type === 'delete' &&
+            (toTrash ? (
+              <p className={styles.settingsHint}>
+                Items go to the trash. Shift+Delete erases them permanently.
+              </p>
+            ) : (
+              <div className={styles.confirmDanger}>
+                Permanent delete. This action cannot be undone.
+              </div>
+            ))}
+    </Modal>
   )
 }

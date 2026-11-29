@@ -8,6 +8,23 @@ export interface SortConfig {
   direction: SortDirection
 }
 
+/**
+ * The direction a column sorts in when it is first chosen (Total Commander):
+ * size and date put the largest / newest first; name and extension go A→Z.
+ */
+export function defaultSortDirection(field: SortField): SortDirection {
+  return field === 'size' || field === 'modifiedAt' ? 'desc' : 'asc'
+}
+
+/**
+ * The sort after the user picks `field` (header click, Ctrl+F3…F6): a new
+ * column starts in its default direction; the current column flips.
+ */
+export function nextSortConfig(current: SortConfig, field: SortField): SortConfig {
+  if (current.field !== field) return { field, direction: defaultSortDirection(field) }
+  return { field, direction: current.direction === 'asc' ? 'desc' : 'asc' }
+}
+
 export function sortEntries(entries: Entry[], config: SortConfig): Entry[] {
   const sorted = [...entries]
   const dir = config.direction === 'asc' ? 1 : -1

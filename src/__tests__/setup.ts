@@ -27,6 +27,9 @@ const mockUtilApi = {
     truncated: false
   }),
   searchFiles: vi.fn().mockResolvedValue([]),
+  cancelSearch: vi.fn().mockResolvedValue(true),
+  notifyEntrySaved: vi.fn(),
+  onEntrySaved: vi.fn().mockReturnValue(() => {}),
   copySingleFile: vi.fn().mockResolvedValue({ success: true }),
   moveSingleFile: vi.fn().mockResolvedValue({ success: true }),
   deleteSingle: vi.fn().mockResolvedValue({ success: true }),

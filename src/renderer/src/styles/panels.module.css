@@ -9,11 +9,153 @@
   opacity: 1;
   min-width: 0;
   position: relative;
+  /* Lets the file list drop columns by panel width (file-list.module.css) */
+  container-type: inline-size;
 }
 
-/* Inactive: slightly quieter header text via cascade; no dim whole panel */
+/* Inactive: the list steps back a notch (consumed by file-list.module.css)
+   and the chrome goes quiet — no whole-panel opacity. */
+.panel:not(.active) {
+  --entry-text: color-mix(in srgb, var(--text-primary) 66%, var(--bg-panel));
+  --entry-text-secondary: var(--text-muted);
+  --entry-icon-opacity: 0.6;
+}
+
 .panel:not(.active) .addressBar,
 .panel:not(.active) .statusBar {
+  color: var(--text-muted);
+}
+
+/* Active: accent rail, tinted location bar, accent-coloured current folder */
+.panel.active {
+  border-right-color: var(--border-subtle);
+  z-index: var(--z-content);
+}
+
+.panel.active::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  box-shadow: inset 2px 0 0 0 var(--accent);
+}
+
+.panel.active .locationBar {
+  background: var(--bg-header-active);
+  border-bottom-color: color-mix(in srgb, var(--accent) 45%, var(--border-subtle));
+}
+
+.panel:last-child {
+  border-right: none;
+}
+
+.locationBar {
+  display: flex;
+  align-items: stretch;
+  height: var(--addressbar-height);
+  flex-shrink: 0;
+  min-width: 0;
+  background: var(--bg-header);
+  border-bottom: var(--border-width) solid var(--border-subtle);
+}
+
+.addressBar {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  padding: 0 var(--space-2);
+  background: transparent;
+  border-bottom: none;
+  font-family: var(--font-ui);
+  font-size: var(--font-size-small);
+  overflow: hidden;
+  white-space: nowrap;
+  gap: 0;
+}
+
+.addressInput {
+  width: 100%;
+  height: var(--control-height);
+  background: var(--bg-input);
+  color: var(--text-primary);
+  border: var(--border-width) solid var(--border-focus);
+  border-radius: var(--radius-xs);
+  padding: 0 var(--space-3);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-small);
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.addressSegment {
+  color: var(--text-secondary);
+  cursor: pointer;
+  /* Taller, wider hit target than the glyphs themselves */
+  padding: var(--space-2) var(--space-2);
+  border-radius: var(--radius-xs);
+  /*
+   * Long paths: the PARENT folders give up their width first (each one
+   * ellipsizes, the longest the most). When even that is not enough the bar
+   * overflows and AddressBar keeps it scrolled to the end, so the start of the
+   * path is what gets trimmed. The current folder never shrinks (below).
+   */
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: background var(--dur-fast) ease, color var(--dur-fast) ease;
+}
+
+/* The folder just above the current one is the most useful parent: it
+   gives up its width last. (DOM order: …, parent, separator, current.) */
+.addressSegment:nth-last-child(3) {
+  flex-shrink: 0.2;
+}
+
+.addressSegment:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+  text-decoration: none;
+}
+
+/*
+ * The folder you are in: emphasised, and ALWAYS shown in full — it never
+ * shrinks to make room for its parents. Only a single name wider than the
+ * whole bar is ellipsized (max-width), and then it alone fills the bar.
+ */
+.addressSegmentCurrent {
+  color: var(--text-primary);
+  font-weight: var(--font-weight-semibold);
+  flex-shrink: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.panel.active .addressSegmentCurrent {
+  color: var(--accent);
+}
+
+.panel:not(.active) .addressSegment {
+  color: var(--text-muted);
+}
+
+.panel:not(.active) .addressSegmentCurrent {
+  color: var(--text-secondary);
+}
+
+.addressSep {
+  flex-shrink: 0;
+  color: var(--text-muted);
+  font-size: inherit;
+  line-height: 1;
+  user-select: none;
+  opacity: 0.7;
+}
+
+.statusBar {
   color: var(--text-muted);
 }
 
@@ -126,9 +268,23 @@
   border-radius: var(--bar-radius);
 }
 
+/* Selection summary reads as a pill, not as a link */
 .statusSelected {
-  color: var(--accent);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-3);
+  height: 18px;
+  padding: 0 var(--space-4);
+  border-radius: var(--radius-pill);
+  background: var(--accent-soft);
+  color: var(--text-primary);
   font-weight: var(--font-weight-medium);
+  white-space: nowrap;
+}
+
+.statusSelectedSize {
+  color: var(--text-secondary);
+  font-weight: 400;
 }
 
 .loading {
@@ -174,7 +330,7 @@
 }
 
 .infoViewHeading {
-  font-size: 10px;
+  font-size: var(--font-size-micro);
   text-transform: uppercase;
   letter-spacing: var(--tracking-caps);
   color: var(--text-muted);
@@ -223,4 +379,44 @@
 
 .infoDiskBarFillError {
   background: var(--bar-fill-error);
+}
+
+/* Address bar edit: a path that could not be opened keeps the edit open. */
+.addressInput.addressInputInvalid {
+  border-color: var(--danger);
+  box-shadow: none;
+  flex: 1;
+  min-width: 80px;
+  width: auto;
+}
+
+.addressError {
+  flex-shrink: 0;
+  max-width: 55%;
+  margin-left: var(--space-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--danger);
+  font-family: var(--font-ui);
+  font-size: var(--font-size-tiny);
+}
+
+/* Status bar: one line at any panel width — the counts ellipsize, the
+   selection pill and the disk gauge never wrap under each other. */
+.statusBar {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.statusBar > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.statusBar .diskSpace,
+.statusBar .statusSelected {
+  flex-shrink: 0;
 }

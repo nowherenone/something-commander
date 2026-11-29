@@ -86,7 +86,8 @@ export async function loadPlugin(pluginDir: string): Promise<{ success: boolean;
     // Check entry file exists
     await fs.access(entryPath)
 
-    // Dynamic import
+    // Dynamic import of a user-installed CommonJS plugin
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
     const mod = require(entryPath)
     const PluginClass = mod.default || mod
 

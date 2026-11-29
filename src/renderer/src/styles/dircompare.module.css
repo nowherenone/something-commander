@@ -33,10 +33,11 @@
   border-color: var(--accent);
 }
 
-.toolBtnActive {
-  background: var(--accent) !important;
-  color: var(--text-on-accent) !important;
-  border-color: var(--accent) !important;
+.toolBtn.toolBtnActive,
+.toolBtn.toolBtnActive:hover {
+  background: var(--accent);
+  color: var(--text-on-accent);
+  border-color: var(--accent);
 }
 
 .legend {
@@ -136,10 +137,77 @@
 
 .pathFooter {
   flex: 1;
+  min-width: 0;
+  display: flex;
+  gap: var(--space-5);
   color: var(--text-muted);
   font-size: var(--font-size-tiny);
   font-family: var(--font-mono);
+}
+
+/* Each side gets half the footer and is cut from the LEFT: the end of a path
+   (the folder being compared) is the part worth reading. */
+.pathSide {
+  flex: 1 1 0;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  direction: rtl;
+  text-align: left;
+}
+
+/* Inside the shared Modal: the dialog chrome owns the size, the body flexes. */
+.compareBody {
+  width: auto;
+  max-height: none;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.tableScroll {
+  flex: 1;
+  min-height: 0;
+  /* Fallback bound (title + toolbar + stats + footer ≈ 220px) so a long
+     comparison scrolls here even if a parent does not constrain the height. */
+  max-height: calc(80vh - 220px);
+  overflow: auto;
+  background: var(--bg-primary);
+}
+
+.rowDiffers {
+  color: var(--compare-older);
+}
+
+.syncConfirm {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  padding: var(--space-4) var(--dialog-padding);
+  background: var(--accent-tint);
+  border-bottom: var(--border-width) solid var(--border-subtle);
+  font-family: var(--font-ui);
+  font-size: var(--font-size-small);
+  color: var(--text-primary);
+}
+
+.syncText {
+  flex: 1;
+  min-width: 0;
+}
+
+.syncNames {
+  margin-top: var(--space-2);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-tiny);
+  overflow-wrap: anywhere;
+}
+
+.syncNote {
+  margin-top: var(--space-2);
+  color: var(--text-muted);
+  font-size: var(--font-size-tiny);
 }

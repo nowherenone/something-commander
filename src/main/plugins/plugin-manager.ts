@@ -1,7 +1,19 @@
-import { Transform, Readable } from 'stream'
-import type { BrowsePlugin, PluginManifest, ReadDirectoryResult } from '@shared/types'
+import { Transform, Readable, finished } from 'stream'
+import type {
+  BrowsePlugin,
+  EnumerateOptions,
+  EnumeratedItem,
+  PluginManifest,
+  ReadDirectoryResult
+} from '@shared/types'
 import type { OperationRequest, OperationResult, PluginOperation } from '@shared/types'
 import { splitEntryParentAndName } from '@shared/entry-write-path'
+import { joinDestId, joinDestIdOrEmpty, joinLocation, splitLocation, locationStyle } from '@shared/location-id'
+
+export const SAME_FILE_ERROR = 'Source and destination are the same file'
+
+/** How long a destination gets to clean up after the source stream failed. */
+const SOURCE_ERROR_GRACE_MS = 5000
 
 export class PluginManager {
   private plugins: Map<string, BrowsePlugin> = new Map()
@@ -93,18 +105,61 @@ export class PluginManager {
   async executeOperation(pluginId: string, op: OperationRequest): Promise<OperationResult> {
     const plugin = this.get(pluginId)
     if (!plugin) throw new Error(`Unknown plugin: ${pluginId}`)
+    if (op.op === 'delete' && op.onlyIfEmpty && !this.honoursOnlyIfEmpty(plugin)) {
+      return this.deleteOnlyIfEmpty(plugin, op)
+    }
     return plugin.executeOperation(op)
+  }
+
+  /** Built-in plugins implement `onlyIfEmpty`; others must declare it. */
+  private honoursOnlyIfEmpty(plugin: BrowsePlugin): boolean {
+    return !!locationStyle(plugin.manifest.id) || plugin.manifest.supportsDeleteOnlyIfEmpty === true
+  }
+
+  /**
+   * `delete` + `onlyIfEmpty` for a plugin that does not declare support: its
+   * delete may well be recursive, so the manager verifies emptiness itself and
+   * only forwards containers it has seen empty. A non-empty folder is skipped
+   * (that is what onlyIfEmpty means); one that cannot be listed is reported.
+   */
+  private async deleteOnlyIfEmpty(
+    plugin: BrowsePlugin,
+    op: Extract<OperationRequest, { op: 'delete' }>
+  ): Promise<OperationResult> {
+    const errors: Array<{ entryId: string; message: string }> = []
+    const removable: typeof op.entries = []
+    for (const entry of op.entries) {
+      if (!entry.isContainer) {
+        removable.push(entry)
+        continue
+      }
+      try {
+        const listing = await plugin.readDirectory(entry.id)
+        if (listing.entries.length === 0) removable.push(entry)
+      } catch (err) {
+        errors.push({
+          entryId: entry.id,
+          message: `Not removed: could not verify the folder is empty (${err instanceof Error ? err.message : String(err)})`
+        })
+      }
+    }
+    if (removable.length > 0) {
+      const res = await plugin.executeOperation({ ...op, entries: removable })
+      if (!res.success) errors.push(...(res.errors ?? [{ entryId: '', message: 'Delete failed' }]))
+    }
+    return { success: errors.length === 0, errors: errors.length > 0 ? errors : undefined }
   }
 
   async enumerateFiles(
     pluginId: string,
     entryIds: string[],
-    destDir: string
-  ): Promise<Array<{ sourcePath: string; destPath: string; size: number; isDirectory: boolean; relativePath: string }>> {
+    destDir: string,
+    options?: EnumerateOptions
+  ): Promise<EnumeratedItem[]> {
     const plugin = this.get(pluginId)
     if (!plugin) throw new Error(`Unknown plugin: ${pluginId}`)
     if (plugin.enumerateFiles) {
-      return plugin.enumerateFiles(entryIds, destDir)
+      return plugin.enumerateFiles(entryIds, destDir, options)
     }
     // Generic fallback using readDirectory recursion (works for plugins that implement readDirectory)
     return this.genericEnumerate(pluginId, entryIds, destDir)
@@ -117,31 +172,43 @@ export class PluginManager {
   ): Promise<Array<{ sourcePath: string; destPath: string; size: number; isDirectory: boolean; relativePath: string }>> {
     const result: Array<{ sourcePath: string; destPath: string; size: number; isDirectory: boolean; relativePath: string }> = []
 
-    const walk = async (locId: string, destBase: string, relBase: string): Promise<void> => {
-      try {
-        const dir = await this.readDirectory(pluginId, locId)
-        for (const entry of dir.entries) {
-          const childDest = `${destBase}/${entry.name}`.replace(/\/+/, '/')
-          const childRel = relBase ? `${relBase}/${entry.name}` : entry.name
-          if (entry.isContainer) {
-            result.push({ sourcePath: entry.id, destPath: childDest, size: 0, isDirectory: true, relativePath: childRel })
-            await walk(entry.id, childDest, childRel)
-          } else {
-            result.push({ sourcePath: entry.id, destPath: childDest, size: entry.size || 0, isDirectory: false, relativePath: childRel })
-          }
+    // Listing errors propagate (a swallowed error = "copied" nothing, silently).
+    const walk = async (locId: string, _destBase: string, relBase: string): Promise<void> => {
+      const dir = await this.readDirectory(pluginId, locId)
+      for (const entry of dir.entries) {
+        const childRel = relBase ? `${relBase}/${entry.name}` : entry.name
+        const childDest = joinDestIdOrEmpty(destDir, childRel)
+        if (entry.isContainer) {
+          result.push({ sourcePath: entry.id, destPath: childDest, size: 0, isDirectory: true, relativePath: childRel })
+          await walk(entry.id, childDest, childRel)
+        } else {
+          result.push({ sourcePath: entry.id, destPath: childDest, size: Math.max(0, entry.size || 0), isDirectory: false, relativePath: childRel })
         }
-      } catch {
-        // skip
       }
     }
 
     for (const id of entryIds) {
-      // try to get name
-      const base = id.split(/[:/\\]/).pop() || 'item'
-      const dBase = `${destDir}/${base}`.replace(/\/+/, '/')
-      // heuristic: assume container unless we know
-      result.push({ sourcePath: id, destPath: dBase, size: 0, isDirectory: true, relativePath: base })
-      await walk(id, dBase, base)
+      const base = id.replace(/[/\\]+$/, '').split(/::|[/\\]/).pop() || 'item'
+      const dBase = joinDestIdOrEmpty(destDir, base)
+      // Ask the plugin what this is; only fall back to "try to list it" when
+      // it cannot say. (Assuming "directory" turned every single-file copy
+      // into an empty folder at the destination.)
+      const st = await this.statEntry(pluginId, id)
+      let isDir = st?.isDirectory
+      if (isDir === undefined) {
+        try {
+          await this.readDirectory(pluginId, id)
+          isDir = true
+        } catch {
+          isDir = false
+        }
+      }
+      if (isDir) {
+        result.push({ sourcePath: id, destPath: dBase, size: 0, isDirectory: true, relativePath: base })
+        await walk(id, dBase, base)
+      } else {
+        result.push({ sourcePath: id, destPath: dBase, size: Math.max(0, st?.size ?? 0), isDirectory: false, relativePath: base })
+      }
     }
     return result
   }
@@ -160,7 +227,10 @@ export class PluginManager {
     return plugin.getSize(entryId)
   }
 
-  async statEntry(pluginId: string, entryId: string): Promise<{ size: number; modifiedAt: number; isDirectory?: boolean } | null> {
+  async statEntry(
+    pluginId: string,
+    entryId: string
+  ): Promise<{ size: number; modifiedAt: number; isDirectory?: boolean; fileId?: string } | null> {
     const plugin = this.get(pluginId)
     if (!plugin) return null
     if (plugin.statEntry) return plugin.statEntry(entryId)
@@ -203,7 +273,17 @@ export class PluginManager {
       }
     }
 
-    const { destLocationId, fileName } = splitEntryParentAndName(entryId)
+    // Built-in plugins: split by that plugin's id grammar (an sftp id and an
+    // archive id both contain `::` but mean different things).
+    let destLocationId: string
+    let fileName: string
+    if (locationStyle(pluginId)) {
+      const parts = splitLocation(pluginId, entryId)
+      destLocationId = parts.parent
+      fileName = parts.name
+    } else {
+      ;({ destLocationId, fileName } = splitEntryParentAndName(entryId))
+    }
     if (!fileName) {
       return { success: false, bytesWritten: 0, error: 'Invalid entry path (missing file name)' }
     }
@@ -283,6 +363,32 @@ export class PluginManager {
   }
 
   /**
+   * Would a same-plugin transfer write onto its own source? Asks the plugin
+   * when it can tell (local: realpath / inode, so aliases are caught) and
+   * always compares the ids themselves.
+   */
+  private async isSelfCopy(
+    plugin: BrowsePlugin,
+    sourceEntryId: string,
+    destLocationId: string,
+    destFileName: string
+  ): Promise<boolean> {
+    try {
+      const pluginId = plugin.manifest.id
+      const destId = locationStyle(pluginId)
+        ? joinLocation(pluginId, destLocationId, destFileName)
+        : joinDestId(destLocationId, destFileName)
+      if (destId === sourceEntryId) return true
+    } catch {
+      /* unrepresentable name — the write itself will report it */
+    }
+    if (plugin.isSameFile) {
+      return plugin.isSameFile(sourceEntryId, destLocationId, destFileName)
+    }
+    return false
+  }
+
+  /**
    * Stream-copy a single file between any two plugins.
    * Returns bytes written. Sends progress via onProgress callback.
    * Pass transferId so the renderer can cancel via cancelStreamCopy (AbortSignal
@@ -322,6 +428,8 @@ export class PluginManager {
     let readStream: NodeJS.ReadableStream | null = null
     let progressStream: Transform | null = null
     let settleCancel: ((r: CopyResult) => void) | null = null
+    /** Set once the transfer has returned — later stream events are teardown noise. */
+    let transferOver = false
     const abortController = new AbortController()
     const cancelRace = new Promise<CopyResult>((resolve) => {
       settleCancel = resolve
@@ -414,6 +522,18 @@ export class PluginManager {
         return result
       }
 
+      // Same plugin on both sides: the destination may BE the source (same id,
+      // or an alias of it — symlinked parent, case-insensitive volume, hard
+      // link). Copying a file onto itself truncates or replaces it, and a move
+      // would then delete "the source". Refuse before anything is opened.
+      if (
+        sourcePluginId === destPluginId &&
+        (await this.isSelfCopy(sourcePlugin, sourceEntryId, destLocationId, destFileName))
+      ) {
+        return { success: false, bytesWritten: 0, error: SAME_FILE_ERROR }
+      }
+      if (cancelled) return { success: false, bytesWritten: 0, error: 'Cancelled' }
+
       readStream = await sourcePlugin.createReadStream(sourceEntryId)
       if (cancelled) {
         ;(readStream as { destroy?: () => void } | null)?.destroy?.()
@@ -470,17 +590,53 @@ export class PluginManager {
       })
 
       const swallow = (): void => { /* cancel teardown */ }
-      ;(readStream as NodeJS.EventEmitter).on('error', swallow)
       progressStream.on('error', swallow)
 
+      // A source that fails (or closes) mid-file never ends the pipe, so the
+      // destination would wait forever. Forward the failure downstream — the
+      // destination sees a stream error and discards its partial file — and
+      // make sure this transfer settles even if a destination ignores it.
+      let sourceError: Error | null = null
+      let settleSourceError: ((r: CopyResult) => void) | null = null
+      const sourceErrorRace = new Promise<CopyResult>((resolve) => {
+        settleSourceError = resolve
+      })
+      const downstream = progressStream
+      let writePromise: Promise<CopyResult> | null = null
+      const onSourceError = (err: Error): void => {
+        if (cancelled || sourceError || transferOver) return
+        sourceError = err
+        downstream.destroy(err)
+        const failed: CopyResult = { success: false, bytesWritten: bytesCopied, error: String(err) }
+        const timer = setTimeout(() => settleSourceError?.(failed), SOURCE_ERROR_GRACE_MS)
+        const settle = (): void => {
+          clearTimeout(timer)
+          settleSourceError?.(failed)
+        }
+        // Prefer to report once the destination has finished cleaning up.
+        // (writePromise is still null if the source failed synchronously.)
+        setImmediate(() => {
+          if (writePromise) writePromise.then(settle, settle)
+          else settle()
+        })
+      }
+      ;(readStream as NodeJS.EventEmitter).on('error', onSourceError)
+      finished(readStream, { writable: false }, (err) => {
+        if (err) onSourceError(err)
+      })
+
       // Destination first so the transform always has a consumer
-      const writePromise = destPlugin.writeFromStream(destLocationId, destFileName, progressStream)
+      writePromise = destPlugin.writeFromStream(destLocationId, destFileName, progressStream)
       readStream.pipe(progressStream)
 
-      const result = await Promise.race([writePromise, cancelRace])
+      const result = await Promise.race([writePromise, cancelRace, sourceErrorRace])
 
       if (cancelled || result.error === 'Cancelled' || String(result.error || '').includes('Cancelled')) {
         return { success: false, bytesWritten: bytesCopied || result.bytesWritten, error: 'Cancelled' }
+      }
+      if (sourceError) {
+        // Never report success for a file whose source broke off.
+        return { success: false, bytesWritten: bytesCopied, error: String(sourceError) }
       }
       const finalBytes = result.bytesWritten || bytesCopied
       recordProgress(finalBytes)
@@ -491,6 +647,14 @@ export class PluginManager {
       }
       return { success: false, bytesWritten: bytesCopied, error: String(err) }
     } finally {
+      transferOver = true
+      // Release the source if the destination gave up first (write error).
+      const src = readStream as { destroy?: () => void; readableEnded?: boolean; destroyed?: boolean } | null
+      if (src && !src.readableEnded && !src.destroyed) {
+        try {
+          src.destroy?.()
+        } catch { /* ignore */ }
+      }
       if (transferId) {
         this.activeStreamCopies.delete(transferId)
         this.pendingCancels.delete(transferId)

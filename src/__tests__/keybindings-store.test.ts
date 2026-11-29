@@ -161,7 +161,7 @@ describe('keybindings migration (saved blobs from before a rebind)', () => {
       s.bindings.filter(pred).map((b) => b.action)
     expect(actionsFor((b) => b.key === 'Enter' && !!b.alt && !b.ctrl && !b.shift)).toEqual(['properties'])
     expect(actionsFor((b) => b.key === 'Enter' && !!b.ctrl && !b.alt && !b.shift)).toEqual(['cmdlinePasteName'])
-    expect(s.bindings.filter((b) => b.action === 'rename').map((b) => b.key)).toEqual(['F2'])
+    expect(s.bindings.filter((b) => b.action === 'rename' && !b.shift).map((b) => b.key)).toEqual(['F2'])
     expect(s.matchAction(new KeyboardEvent('keydown', { key: 'Enter', altKey: true }))).toBe('properties')
     expect(s.matchAction(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true }))).toBe('cmdlinePasteName')
     for (const a of cmdline) expect(s.bindings.some((b) => b.action === a)).toBe(true)

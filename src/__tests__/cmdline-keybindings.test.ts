@@ -21,7 +21,7 @@ describe('command-line keybindings', () => {
     expect(match({ key: 'F8', altKey: true })).toBe('cmdlineHistory')
     expect(match({ key: 'e', ctrlKey: true })).toBe('focusCommandLine')
     expect(match({ key: 'F2' })).toBe('rename')
-    expect(DEFAULT_KEYBINDINGS.filter((b) => b.action === 'rename').map((b) => b.key)).toEqual(['F2'])
+    expect(DEFAULT_KEYBINDINGS.filter((b) => b.action === 'rename' && !b.shift).map((b) => b.key)).toEqual(['F2'])
   })
 
   it('new chords do not collide with existing defaults', () => {

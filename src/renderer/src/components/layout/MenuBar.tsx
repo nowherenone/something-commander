@@ -1,18 +1,25 @@
 import React, { useState, useCallback, useEffect, useRef } from 'react'
 import { useAppStore } from '../../stores/app-store'
 import { useSettingsStore } from '../../stores/settings-store'
+import { useKeybindingsStore } from '../../stores/keybindings-store'
+import { chordFor, isListOnlyCommand } from '../../commands/catalog'
 import {
   useUpdateStore,
   updateBadgeTitle,
   updateBadgeVisible
 } from '../../stores/update-store'
 import styles from '../../styles/menubar.module.css'
+import { isModalOpen } from '../../hooks/useKeyboard'
 
 declare const __APP_VERSION__: string
 
 interface MenuAction {
   label: string
-  shortcut?: string
+  /**
+   * Key shown for commands on fixed, non-remappable keys (Enter, numpad).
+   * Everything else shows its CURRENT binding, looked up when the menu draws.
+   */
+  hint?: string
   action: string
   separator?: boolean
 }
@@ -30,61 +37,71 @@ const MENUS: MenuDef[] = [
   {
     label: 'File',
     items: [
-      { label: 'Open (Enter)', shortcut: 'Enter', action: 'open' },
-      { label: 'View', shortcut: 'F3', action: 'view' },
-      { label: 'Edit', shortcut: 'F4', action: 'edit' },
+      { label: 'Open', hint: 'Enter', action: 'open' },
+      { label: 'View', action: 'view' },
+      { label: 'Edit', action: 'edit' },
       { label: '', action: '', separator: true },
-      { label: 'Copy', shortcut: 'F5', action: 'copy' },
-      { label: 'Move', shortcut: 'F6', action: 'move' },
-      { label: 'New Folder', shortcut: 'F7', action: 'mkdir' },
-      { label: 'Rename', shortcut: 'F2', action: 'rename' },
-      { label: 'Delete', shortcut: 'F8', action: 'delete' },
+      { label: 'Copy', action: 'copy' },
+      { label: 'Move', action: 'move' },
+      { label: 'Copy in Place', action: 'copyInPlace' },
+      { label: 'New Folder', action: 'mkdir' },
+      { label: 'New File', action: 'newFile' },
+      { label: 'Rename', action: 'rename' },
+      { label: 'Delete', action: 'delete' },
+      { label: 'Delete Permanently', action: 'deletePermanent' },
       { label: '', action: '', separator: true },
-      { label: 'Pack to ZIP', shortcut: 'Alt+F5', action: 'pack' },
-      { label: 'Unpack ZIP', shortcut: 'Alt+F9', action: 'unpack' },
+      { label: 'Pack to ZIP', action: 'pack' },
+      { label: 'Unpack ZIP', action: 'unpack' },
       { label: '', action: '', separator: true },
-      { label: 'Quit', shortcut: 'Alt+F4', action: 'quit' }
+      { label: 'Quit', action: 'quit' }
     ]
   },
   {
     label: 'Mark',
     items: [
-      { label: 'Select Group...', shortcut: 'Num +', action: 'selectGroup' },
-      { label: 'Unselect Group...', shortcut: 'Num -', action: 'unselectGroup' },
+      { label: 'Select Group...', hint: 'Num +', action: 'selectGroup' },
+      { label: 'Unselect Group...', hint: 'Num -', action: 'unselectGroup' },
       { label: '', action: '', separator: true },
-      { label: 'Select All', shortcut: 'Ctrl Num +', action: 'selectAll' },
-      { label: 'Unselect All', shortcut: 'Ctrl Num -', action: 'deselectAll' },
+      { label: 'Select All', action: 'selectAll' },
+      { label: 'Unselect All', action: 'deselectAll' },
       { label: '', action: '', separator: true },
-      { label: 'Invert Selection', shortcut: 'Num *', action: 'invertSelection' },
-      { label: 'Select All With Same Extension', shortcut: 'Alt Num +', action: 'selectSameExt' }
+      { label: 'Invert Selection', action: 'invertSelection' },
+      { label: 'Select All With Same Extension', hint: 'Alt Num +', action: 'selectSameExt' }
     ]
   },
   {
     label: 'View',
     items: [
-      { label: 'Brief (File List)', shortcut: 'Ctrl+1', action: 'viewBrief' },
-      { label: 'Tree', shortcut: 'Ctrl+2', action: 'viewTree' },
-      { label: 'Info', shortcut: 'Ctrl+3', action: 'viewInfo' },
-      { label: 'Quick View', shortcut: 'Ctrl+Q', action: 'viewQuickview' },
+      { label: 'Brief (File List)', action: 'viewBrief' },
+      { label: 'Tree', action: 'viewTree' },
+      { label: 'Info', action: 'viewInfo' },
+      { label: 'Quick View', action: 'viewQuickview' },
       { label: '', action: '', separator: true },
-      { label: 'Refresh', shortcut: 'Ctrl+R', action: 'refresh' },
-      { label: 'Toggle Hidden Files', shortcut: 'Ctrl+H', action: 'toggleHidden' },
+      { label: 'Back', action: 'historyBack' },
+      { label: 'Forward', action: 'historyForward' },
+      { label: 'Quick Filter', action: 'quickFilter' },
+      { label: 'Swap Panels', action: 'swapPanels' },
+      { label: 'Other Panel = This Folder', action: 'matchPanels' },
+      { label: '', action: '', separator: true },
+      { label: 'Refresh', action: 'refresh' },
+      { label: 'Toggle Hidden Files', action: 'toggleHidden' },
       { label: '', action: '', separator: true },
       { label: 'Command Line', action: 'toggleCommandLine' },
       { label: 'Function Key Bar', action: 'setBottomFnkeys' },
       { label: '', action: '', separator: true },
-      { label: 'New Tab', shortcut: 'Ctrl+T', action: 'newTab' },
-      { label: 'Close Tab', shortcut: 'Ctrl+W', action: 'closeTab' },
+      { label: 'New Tab', action: 'newTab' },
+      { label: 'Close Tab', action: 'closeTab' },
       { label: '', action: '', separator: true },
-      { label: 'Drives & Bookmarks', shortcut: 'Ctrl+D', action: 'driveMenu' }
+      { label: 'Drives & Bookmarks', action: 'driveMenu' }
     ]
   },
   {
     label: 'Tools',
     items: [
-      { label: 'Search', shortcut: 'Alt+F7', action: 'search' },
-      { label: 'Compare Directories', shortcut: 'Ctrl+Shift+C', action: 'compare' },
-      { label: 'Multi-Rename', shortcut: 'Ctrl+M', action: 'multiRename' },
+      { label: 'Command Palette', action: 'commandPalette' },
+      { label: 'Search', action: 'search' },
+      { label: 'Compare Directories', action: 'compare' },
+      { label: 'Multi-Rename', action: 'multiRename' },
       { label: '', action: '', separator: true },
       { label: 'Network Connections...', action: 'networkConnections' },
       { label: '', action: '', separator: true },
@@ -92,10 +109,51 @@ const MENUS: MenuDef[] = [
       { label: '', action: '', separator: true },
       { label: 'Check for Updates...', action: 'checkForUpdates' },
       { label: '', action: '', separator: true },
-      { label: 'Settings', shortcut: 'F9', action: 'settings' }
+      { label: 'Settings', action: 'settings' }
     ]
   }
 ]
+
+
+/**
+ * Alt pressed and released on its own — the Windows / Linux gesture that puts
+ * the keyboard on the menu bar. Any other key (Alt+F7, Alt+Tab…), a mouse
+ * press or the window losing focus while Alt is down cancels the gesture.
+ */
+export function createAltTapTracker(): {
+  keyDown: (e: Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'shiftKey' | 'metaKey' | 'repeat'>) => void
+  keyUp: (e: Pick<KeyboardEvent, 'key'>) => boolean
+  reset: () => void
+} {
+  let armed = false
+  return {
+    keyDown(e) {
+      if (e.key === 'Alt') {
+        if (!e.repeat) armed = !e.ctrlKey && !e.shiftKey && !e.metaKey
+      } else {
+        armed = false
+      }
+    },
+    keyUp(e) {
+      const tapped = armed && e.key === 'Alt'
+      armed = false
+      return tapped
+    },
+    reset() {
+      armed = false
+    }
+  }
+}
+
+/** The menu an Alt+letter mnemonic opens (first letter of its label), or null. */
+export function menuForMnemonic(key: string): string | null {
+  if (key.length !== 1) return null
+  const k = key.toLowerCase()
+  return MENUS.find((m) => m.label[0].toLowerCase() === k)?.label ?? null
+}
+
+/** Labels of the main menus, in bar order. */
+export const MENU_LABELS: readonly string[] = MENUS.map((m) => m.label)
 
 function UpdateArrowIcon(): React.JSX.Element {
   return (
@@ -123,9 +181,25 @@ export function MenuBar({ onAction }: MenuBarProps): React.JSX.Element {
   const barRef = useRef<HTMLDivElement>(null)
   const dropdownRef = useRef<HTMLDivElement>(null)
   const menuButtonRefs = useRef<Record<string, HTMLButtonElement | null>>({})
+  const openMenuRef = useRef<string | null>(null)
+  openMenuRef.current = openMenu
 
   const activePanel = useAppStore((s) => s.activePanel)
   const viewMode = useAppStore((s) => activePanel === 'left' ? s.leftViewMode : s.rightViewMode)
+  const quickViewOn = useAppStore(
+    (s) => s.leftViewMode === 'quickview' || s.rightViewMode === 'quickview'
+  )
+  const bindings = useKeybindingsStore((s) => s.bindings)
+  /** The key to show beside a menu item: its current binding, else its fixed key. */
+  const shortcutOf = useCallback(
+    (item: MenuAction): string => chordFor(item.action, bindings) || item.hint || '',
+    [bindings]
+  )
+  /** List commands are unavailable while the active panel shows no file list. */
+  const isDisabled = useCallback(
+    (action: string): boolean => viewMode !== 'brief' && isListOnlyCommand(action),
+    [viewMode]
+  )
   const { showHiddenFiles, showCommandLine, bottomBar } = useSettingsStore()
 
   const updatePhase = useUpdateStore((s) => s.phase)
@@ -147,28 +221,32 @@ export function MenuBar({ onAction }: MenuBarProps): React.JSX.Element {
       case 'viewBrief': return viewMode === 'brief'
       case 'viewTree': return viewMode === 'tree'
       case 'viewInfo': return viewMode === 'info'
-      case 'viewQuickview': return viewMode === 'quickview'
+      case 'viewQuickview': return quickViewOn
       case 'toggleHidden': return showHiddenFiles
       case 'toggleCommandLine': return showCommandLine
       case 'setBottomFnkeys': return bottomBar === 'fnkeys'
       default: return false
     }
-  }, [viewMode, showHiddenFiles, showCommandLine, bottomBar])
+  }, [viewMode, quickViewOn, showHiddenFiles, showCommandLine, bottomBar])
 
   const handleMenuClick = useCallback((label: string) => {
     setOpenMenu((prev) => (prev === label ? null : label))
   }, [])
 
   const handleAction = useCallback(
-    (action: string, ownerLabel?: string) => {
+    (action: string, _ownerLabel?: string) => {
       setOpenMenu(null)
       setVersionMenuOpen(false)
-      // Return focus to the owning menubar button — the item is about to
-      // unmount and would otherwise drop focus onto <body>.
-      if (ownerLabel) menuButtonRefs.current[ownerLabel]?.focus()
+      // The keyboard goes back to the file panels BEFORE the action runs.
+      // Parking focus on the menubar button made the next ArrowDown/Enter
+      // reopen the menu, killed typing, and a dialog opened by the action
+      // gave focus back to that button when it closed.
+      const focused = document.activeElement
+      if (focused instanceof HTMLElement && barRef.current?.contains(focused)) focused.blur()
+      if (isDisabled(action)) return
       onAction(action)
     },
-    [onAction]
+    [onAction, isDisabled]
   )
 
   const handleUpdateClick = useCallback(
@@ -216,7 +294,14 @@ export function MenuBar({ onAction }: MenuBarProps): React.JSX.Element {
         const owner = openMenu ?? 'version'
         setOpenMenu(null)
         setVersionMenuOpen(false)
-        menuButtonRefs.current[owner]?.focus()
+        if (e.key === 'Escape') {
+          // Esc hands the keyboard back to the file panels; leaving focus on
+          // the menu button made the next arrow key reopen the menu.
+          menuButtonRefs.current[owner]?.blur()
+          if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
+        } else {
+          menuButtonRefs.current[owner]?.focus()
+        }
         return
       }
       if (!dropdownRef.current) return
@@ -281,6 +366,57 @@ export function MenuBar({ onAction }: MenuBarProps): React.JSX.Element {
     return () => cancelAnimationFrame(raf)
   }, [openMenu, versionMenuOpen])
 
+  /**
+   * Keyboard access to the bar (no mouse needed):
+   *  - tap Alt alone → focus "File" (tap again, or Esc, gives the keyboard
+   *    back to the panels); then ←/→ move, ↓ / Enter open;
+   *  - Alt+F / M / V / T opens that menu directly, unless the chord is bound
+   *    to a command.
+   * Never while a dialog is open.
+   */
+  useEffect(() => {
+    const alt = createAltTapTracker()
+    const onKeyDown = (e: KeyboardEvent): void => {
+      alt.keyDown(e)
+      if (!e.altKey || e.ctrlKey || e.metaKey || e.key === 'Alt') return
+      if (e.getModifierState?.('AltGraph')) return
+      if (isModalOpen()) return
+      const label = menuForMnemonic(e.key)
+      if (!label || useKeybindingsStore.getState().matchAction(e)) return
+      e.preventDefault()
+      e.stopPropagation()
+      setVersionMenuOpen(false)
+      setOpenMenu(label)
+      menuButtonRefs.current[label]?.focus()
+    }
+    const onKeyUp = (e: KeyboardEvent): void => {
+      if (!alt.keyUp(e)) return
+      e.preventDefault()
+      if (isModalOpen()) return
+      const bar = barRef.current
+      const focused = document.activeElement
+      const onBar = !!bar && focused instanceof HTMLElement && bar.contains(focused)
+      if (onBar || openMenuRef.current) {
+        setOpenMenu(null)
+        setVersionMenuOpen(false)
+        if (focused instanceof HTMLElement) focused.blur()
+      } else {
+        menuButtonRefs.current[MENU_LABELS[0]]?.focus()
+      }
+    }
+    const reset = (): void => alt.reset()
+    window.addEventListener('keydown', onKeyDown, true)
+    window.addEventListener('keyup', onKeyUp, true)
+    window.addEventListener('mousedown', reset, true)
+    window.addEventListener('blur', reset)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true)
+      window.removeEventListener('keyup', onKeyUp, true)
+      window.removeEventListener('mousedown', reset, true)
+      window.removeEventListener('blur', reset)
+    }
+  }, [])
+
   // Top-level menubar buttons: arrows move between menus, ArrowDown opens.
   const handleBarButtonKey = useCallback(
     (e: React.KeyboardEvent, label: string) => {
@@ -297,6 +433,12 @@ export function MenuBar({ onAction }: MenuBarProps): React.JSX.Element {
       } else if (e.key === 'ArrowDown') {
         e.preventDefault()
         setOpenMenu(label)
+      } else if ((e.key === 'Escape' || e.key === 'Tab') && !openMenuRef.current) {
+        // A focused bar button with no menu open: Esc / Tab give the keyboard
+        // back to the panels instead of walking on through the toolbar.
+        e.preventDefault()
+        e.stopPropagation()
+        ;(e.currentTarget as HTMLElement).blur()
       }
     },
     []
@@ -315,6 +457,7 @@ export function MenuBar({ onAction }: MenuBarProps): React.JSX.Element {
             role="menuitem"
             aria-haspopup="menu"
             aria-expanded={openMenu === menu.label}
+            aria-keyshortcuts={`Alt+${menu.label[0]}`}
           >
             {menu.label}
           </button>
@@ -329,11 +472,13 @@ export function MenuBar({ onAction }: MenuBarProps): React.JSX.Element {
                     className={styles.menuAction}
                     role="menuitem"
                     aria-checked={getChecked(item.action)}
+                    aria-disabled={isDisabled(item.action) || undefined}
+                    style={isDisabled(item.action) ? { opacity: 0.45, cursor: 'default' } : undefined}
                     onClick={() => handleAction(item.action, menu.label)}
                   >
                     <span>{getChecked(item.action) ? '✓ ' : ''}{item.label}</span>
-                    {item.shortcut && (
-                      <span className={styles.menuShortcut}>{item.shortcut}</span>
+                    {shortcutOf(item) && (
+                      <span className={styles.menuShortcut}>{shortcutOf(item)}</span>
                     )}
                   </button>
                 )

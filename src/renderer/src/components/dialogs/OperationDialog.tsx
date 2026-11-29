@@ -1,13 +1,32 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { useOperationsStore, type FileOperation, type OverwritePrompt, type OverwritePolicy } from '../../stores/operations-store'
 import { resolveOverwriteAction } from '../../hooks/useFileOperations'
 import { getLiveTransferProgress } from '../../services/file-operation-service'
 import { formatSize, formatDate, formatSpeed, formatEta } from '../../utils/format'
 import { suggestCopyName } from '../../utils/entry-helpers'
 import { showToast } from '../layout/Toast'
+import { operationLabels } from '../../services/file-operation-service'
 import { useOverlayStore } from '../../stores/overlay-store'
+import { focusTargetAfterClose } from '../primitives/Modal'
 import { useSizeFormat } from '../../stores/settings-store'
 import styles from '../../styles/operations.module.css'
+import { TailPath } from '../primitives/TailPath'
+
+/**
+ * The dialog headline for an operation's state: "Copying" while it runs,
+ * "Copy failed" / "Copy cancelled" / "Copy finished with errors" once it has
+ * stopped — a failed operation must not keep saying "Copying".
+ */
+export function operationTitle(
+  labels: { doing: string; noun: string },
+  status: string,
+  hasFailures: boolean
+): string {
+  if (status === 'error') return `${labels.noun} failed`
+  if (status === 'cancelled') return `${labels.noun} cancelled`
+  if (status === 'done') return hasFailures ? `${labels.noun} finished with errors` : `${labels.noun} complete`
+  return labels.doing
+}
 
 function OverwritePromptView({ prompt, policy }: { prompt: OverwritePrompt; policy: OverwritePolicy }): React.JSX.Element {
   const sizeFormat = useSizeFormat()
@@ -60,6 +79,7 @@ function OverwritePromptView({ prompt, policy }: { prompt: OverwritePrompt; poli
             data-testid="ow-rename-input"
             value={renameValue}
             autoFocus
+            spellCheck={false}
             onFocus={(e) => e.currentTarget.select()}
             onChange={(e) => setRenameValue(e.target.value)}
             onKeyDown={(e) => {
@@ -91,6 +111,7 @@ function OverwritePromptView({ prompt, policy }: { prompt: OverwritePrompt; poli
         <button
           className={styles.owBtn}
           data-testid="ow-overwrite"
+          data-default-focus={policy === 'skip-all' ? undefined : 'true'}
           disabled={policy === 'skip-all'}
           title="Replace the existing file"
           onClick={() => resolveOverwriteAction('overwrite')}
@@ -100,6 +121,7 @@ function OverwritePromptView({ prompt, policy }: { prompt: OverwritePrompt; poli
         <button
           className={styles.owBtn}
           data-testid="ow-skip"
+          data-default-focus={policy === 'skip-all' ? 'true' : undefined}
           disabled={policy === 'overwrite-all'}
           title="Keep the existing file"
           onClick={() => resolveOverwriteAction('skip')}
@@ -176,6 +198,16 @@ function OperationView({ op }: { op: FileOperation }): React.JSX.Element {
     return live?.processedFiles ?? op.processedFiles
   })
 
+  const liveFileNumber = useOperationsStore((s) => {
+    const live = s.operations.find((o) => o.id === op.id)
+    return live?.currentFileNumber ?? op.currentFileNumber ?? 0
+  })
+  // "File 2 of 3" names the file in flight, not the count already finished.
+  const shownFileNumber = Math.min(
+    op.totalFiles,
+    Math.max(liveFileNumber, liveProcessedFiles)
+  )
+
   // Keep UI ticking while running so bars move even if zustand identity is sticky.
   const [nowTick, setNowTick] = useState(0)
   useEffect(() => {
@@ -219,22 +251,26 @@ function OperationView({ op }: { op: FileOperation }): React.JSX.Element {
   const isQueued = liveStatus === 'queued'
   const isActive = isRunning || isEnumerating || isQueued
 
-  const typeLabel = op.type === 'copy' ? 'Copying' : op.type === 'move' ? 'Moving' : 'Deleting'
+  const labels = operationLabels(op)
   const elapsedMs = op.startTime > 0 ? Date.now() - op.startTime : 0
+  // Waiting on the overwrite prompt is not transfer time: a speed / ETA
+  // computed across it is meaningless, so neither is shown.
+  const isTransferring = isRunning && !op.overwritePrompt
   const speed =
-    isRunning && elapsedMs > 1000 && effectiveBytes > 0
+    isTransferring && elapsedMs > 1000 && effectiveBytes > 0
       ? formatSpeed((Math.min(effectiveBytes, totalBytes || effectiveBytes) / elapsedMs) * 1000)
       : ''
-  const eta = isRunning
+  const eta = isTransferring
     ? formatEta(Math.min(effectiveBytes, totalBytes || effectiveBytes), totalBytes, elapsedMs)
     : ''
+  const isTerminal = isError || isCancelled || (liveStatus === 'done' && hasFailures)
 
   return (
     <div className={styles.opDialog} data-testid="op-dialog">
       {/* Header */}
       <div className={styles.opDialogHeader}>
         <span className={styles.opDialogTitle} data-testid="op-title">
-          {typeLabel}{isRunning && totalPct > 0 ? ` ${totalPct}%` : ''}
+          {operationTitle(labels, liveStatus, hasFailures)}{isRunning && totalPct > 0 ? ` ${totalPct}%` : ''}
         </span>
         <div style={{ display: 'flex', gap: 4 }}>
           {isActive && (
@@ -251,13 +287,15 @@ function OperationView({ op }: { op: FileOperation }): React.JSX.Element {
         <div className={styles.opPaths}>
           <div className={styles.opPathRow}>
             <span className={styles.opPathLabel}>From:</span>
-            <span className={styles.opPathValue} data-testid="op-from">
-              {op.sourceEntries[0]?.id?.replace(/[\\/][^\\/]+$/, '') || ''}
-            </span>
+            <TailPath
+              className={styles.opPathValue}
+              testId="op-from"
+              path={op.sourceEntries[0]?.id?.replace(/[\\/][^\\/]+$/, '') || ''}
+            />
           </div>
           <div className={styles.opPathRow}>
             <span className={styles.opPathLabel}>To:</span>
-            <span className={styles.opPathValue} data-testid="op-to">{op.destinationDisplay}</span>
+            <TailPath className={styles.opPathValue} testId="op-to" path={op.destinationDisplay} />
           </div>
         </div>
       )}
@@ -309,7 +347,7 @@ function OperationView({ op }: { op: FileOperation }): React.JSX.Element {
         <div className={styles.opBarSection} data-testid="op-total-progress">
           <div className={styles.opBarLabel}>
             <span data-testid="op-file-count">
-              {`File ${Math.min(liveProcessedFiles, op.totalFiles)} of ${op.totalFiles}`}
+              {`File ${shownFileNumber} of ${op.totalFiles}`}
             </span>
             <span data-testid="op-total-pct">{totalPct > 0 ? `${totalPct}%` : '\u00A0'}</span>
           </div>
@@ -361,18 +399,34 @@ function OperationView({ op }: { op: FileOperation }): React.JSX.Element {
           )}
         </div>
       )}
-      {isCancelled && <div className={styles.opErrorMsg} data-testid="op-cancelled">Cancelled at file {liveProcessedFiles} of {op.totalFiles}</div>}
+      {isCancelled && <div className={styles.opErrorMsg} data-testid="op-cancelled">Cancelled at file {shownFileNumber} of {op.totalFiles}</div>}
 
       {/* Overwrite prompt */}
       {op.overwritePrompt && <OverwritePromptView prompt={op.overwritePrompt} policy={op.overwritePolicy} />}
 
       {/* Footer */}
       <div className={styles.opDialogFooter}>
-        {isActive && !op.overwritePrompt && (
-          <button className={styles.opCancelBtn} data-testid="op-cancel" onClick={() => cancel(op.id)}>Cancel</button>
+        {/* Always reachable while the operation is live — also from the
+            overwrite prompt, where it aborts the whole operation. */}
+        {isActive && (
+          <button
+            className={styles.opCancelBtn}
+            data-testid="op-cancel"
+            title="Stop this operation (Esc)"
+            onClick={() => cancel(op.id)}
+          >
+            Cancel
+          </button>
         )}
-        {(isError || isCancelled || (liveStatus === 'done' && hasFailures)) && (
-          <button className={styles.opOkBtn} data-testid="op-ok" onClick={() => remove(op.id)}>OK</button>
+        {isTerminal && (
+          <button
+            className={styles.opOkBtn}
+            data-testid="op-ok"
+            data-default-focus="true"
+            onClick={() => remove(op.id)}
+          >
+            OK
+          </button>
         )}
       </div>
     </div>
@@ -402,7 +456,7 @@ export function OperationDialog(): React.JSX.Element | null {
   // - running + no prompt -> cancel
   // - error/cancelled -> dismiss (remove)
   // - queued -> cancel or dismiss
-  // - overwrite prompt -> ignore (buttons handle)
+  // - overwrite prompt -> cancel the whole operation
   // - minimized -> re-open on click queue, Escape from outside not here
   useEffect(() => {
     if (!showDialog || !current) return
@@ -411,11 +465,9 @@ export function OperationDialog(): React.JSX.Element | null {
     const isActive = current.status === 'running' || current.status === 'enumerating' || current.status === 'queued'
 
     const onEscape = () => {
-      if (current.overwritePrompt) {
-        // Let overwrite buttons handle
-        return
-      }
-      if (isActive && !current.overwritePrompt) {
+      // Esc always means "stop": from the overwrite prompt it cancels the
+      // whole operation (there was no keyboard way out of the prompt before).
+      if (isActive) {
         cancel(opId)
       } else if (current.status === 'error' || current.status === 'cancelled') {
         remove(opId)
@@ -445,9 +497,117 @@ export function OperationDialog(): React.JSX.Element | null {
 
   const queueCount = operations.filter((op) => op.status === 'queued').length
 
+  return <OperationOverlay current={current} queueCount={queueCount} />
+}
+
+/** Things Tab can land on inside the dialog. */
+const OP_FOCUSABLE =
+  'button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])'
+
+/**
+ * The modal shell: owns focus for as long as the operation dialog is up.
+ *  - focus moves into the dialog on open and returns to where it was on close;
+ *  - Tab / Shift+Tab cycle inside it (they used to walk into the menu bar);
+ *  - the default button of the current state is focused, so Enter activates it
+ *    (Overwrite on the prompt, OK on a finished / failed / cancelled summary);
+ *    while a transfer is running nothing is focused, so a stray Enter cannot
+ *    cancel it;
+ *  - Left / Right move between the buttons.
+ */
+function OperationOverlay({
+  current,
+  queueCount
+}: {
+  current: FileOperation
+  queueCount: number
+}): React.JSX.Element {
+  const boxRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    const previous = document.activeElement as HTMLElement | null
+    return () => {
+      // Same policy as every Modal: back to a panel / text field that had
+      // the focus, otherwise to nothing (the document), so the global key
+      // handler drives the file list again — never to a stray chrome button.
+      const target = focusTargetAfterClose(previous)
+      if (target) target.focus()
+      else (document.activeElement as HTMLElement | null)?.blur?.()
+    }
+  }, [])
+
+  // (Re)focus the default control whenever the dialog changes state.
+  const hasPrompt = !!current.overwritePrompt
+  const stateKey = `${current.id}|${current.status}|${hasPrompt}|${current.overwritePolicy}`
+  useEffect(() => {
+    const box = boxRef.current
+    if (!box) return
+    const preferred = box.querySelector<HTMLElement>('[data-default-focus="true"]:not([disabled])')
+    if (preferred) preferred.focus()
+    else if (!box.contains(document.activeElement) || document.activeElement instanceof HTMLButtonElement) {
+      box.focus()
+    }
+  }, [stateKey])
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent): void => {
+      const box = boxRef.current
+      if (!box) return
+      // Skip controls that are not rendered; without any layout information
+      // (the box itself reports no boxes) keep them all.
+      const laidOut = box.getClientRects().length > 0
+      const items = Array.from(box.querySelectorAll<HTMLElement>(OP_FOCUSABLE)).filter(
+        (el) => !laidOut || el.getClientRects().length > 0
+      )
+      const active = document.activeElement as HTMLElement | null
+      const idx = active ? items.indexOf(active) : -1
+      if (e.key === 'Tab' && !e.ctrlKey && !e.altKey && !e.metaKey) {
+        e.preventDefault()
+        if (items.length === 0) {
+          box.focus()
+          return
+        }
+        const next = e.shiftKey
+          ? idx <= 0
+            ? items.length - 1
+            : idx - 1
+          : idx === -1 || idx === items.length - 1
+            ? 0
+            : idx + 1
+        items[next].focus()
+        return
+      }
+      if (
+        (e.key === 'ArrowLeft' || e.key === 'ArrowRight') &&
+        active instanceof HTMLButtonElement &&
+        idx >= 0
+      ) {
+        const buttons = items.filter((el) => el instanceof HTMLButtonElement)
+        const b = buttons.indexOf(active)
+        const next = buttons[(b + (e.key === 'ArrowRight' ? 1 : buttons.length - 1)) % buttons.length]
+        if (next) {
+          e.preventDefault()
+          next.focus()
+        }
+        return
+      }
+      // Enter with nothing focused (focus fell to the page): press the
+      // default button of the current state, if it has one.
+      if (e.key === 'Enter' && (!active || !box.contains(active) || active === box)) {
+        const preferred = box.querySelector<HTMLElement>('[data-default-focus="true"]:not([disabled])')
+        if (preferred) {
+          e.preventDefault()
+          e.stopPropagation()
+          preferred.click()
+        }
+      }
+    }
+    document.addEventListener('keydown', onKeyDown, true)
+    return () => document.removeEventListener('keydown', onKeyDown, true)
+  }, [])
+
   return (
-    <div className={styles.overlay} data-testid="op-overlay">
-      <div className={styles.dialogContainer}>
+    <div role="dialog" aria-modal="true" aria-label="File operation" className={styles.overlay} data-testid="op-overlay">
+      <div className={styles.dialogContainer} ref={boxRef} tabIndex={-1} style={{ outline: 'none' }}>
         <OperationView op={current} />
         {queueCount > 0 && (
           <div className={styles.queueInfo} data-testid="op-queue-info">

@@ -34,7 +34,9 @@ Selection and navigation work the way they always have: **Tab** swaps panels, **
 | `Tab` (in command line) | Complete path / command / history | `Ctrl+R` (in command line) | Fuzzy-search history |
 | `Ctrl+C` (in command line, while running) | Stop the running command | | |
 
-Every binding is remappable in **F9 → Keybindings**, if your fingers disagree with our defaults.
+More Total Commander habits that work: `Alt+←/→` folder history, `Ctrl+S` quick filter (`Ctrl+Alt+letter` starts one), `Ctrl+U` swap panels, `Ctrl+←/→` open the folder in the other panel, `Ctrl+\` root, `Ctrl+PgUp/PgDn`, `Ctrl+Tab` next tab, `Ctrl+F3…F6` sort, `Shift+F4` new file, `Shift+F5` copy in place, `Shift+F6` rename, `Shift+Del` delete permanently. `Ctrl+Shift+P` opens a command palette that lists everything with its shortcut.
+
+Bindings are remappable in **F9 → Keyboard**: click a shortcut, press the new keys.
 
 ### Two deliberate departures
 
@@ -62,13 +64,14 @@ The bar at the bottom runs commands in the active panel's directory. It's on by 
 ## What it does
 
 - **Real file operations with a queue.** Copy/move/delete run through an operation pipeline with progress, cancellation, and a minimized-operations tray — big jobs don't freeze the panels.
-- **Archives as folders.** Browse into zip, 7z, tar, rar and friends; pack with `Alt+F5`, extract with `Alt+F9`.
+- **Archives as folders.** Browse into zip, 7z, tar and friends — including an archive inside an archive, and archives on network drives (read-only there); pack with `Alt+F5`, extract with `Alt+F9`.
 - **Network filesystems as plugins.** SFTP, SMB, and S3 buckets mount into the same two panels — copy from a bucket to an SSH box with F5 like it's two floppies.
 - **Compare directories** (`Ctrl+Shift+C`), asymmetric-copy aware, with color-coded newer/older/orphan files.
 - **Multi-rename tool** (`Ctrl+M`) for the "rename 300 photos" evening.
 - **F3 view / F4 edit** with a built-in viewer and editor.
 - **Quick view** (`Ctrl+Q`) previews the cursor's file without leaving the list.
 - **Command line** at the bottom of the panel — runs in the active panel's directory, with streaming colored output, Tab completion, `Ctrl+R` history search, `%f`-style placeholders, persistent history, `cd`/`j` built-ins and Total Commander paste keys. Your shell, your PATH. See [The command line](#the-command-line).
+- **Delete goes to the trash** (`F8` / `Delete`) on local disks; `Shift+Delete` erases for good.
 - **Four themes**, including a **Classic** skin — the blue-and-yellow you're nostalgic for is one settings click away. Font, font size, and row height are configurable too, because 24px rows at 13px mono is a feature, not a bug.
 
 ## Building from source

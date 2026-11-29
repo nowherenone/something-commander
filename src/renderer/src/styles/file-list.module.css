@@ -4,36 +4,56 @@
   background: var(--bg-header);
   border-bottom: var(--border-width) solid var(--border-subtle);
   flex-shrink: 0;
+  /* Same font basis as the rows: the .col* widths are in ch, so header and
+     list must resolve them against the same face. Labels restyle themselves. */
+  font-family: var(--font-family);
+  font-size: var(--font-size);
+  /* Mirrors the list's stable scrollbar gutter (both edges) */
+  padding: 0 var(--scrollbar-size);
 }
 
-.headerCell {
+.headerRow > .headerCell {
   display: flex;
   align-items: center;
-  padding: 0 var(--chrome-padding-x);
-  font-family: var(--font-ui);
-  font-size: var(--font-size-tiny);
-  font-weight: var(--font-weight-semibold);
-  letter-spacing: var(--tracking-caps);
-  text-transform: uppercase;
+  gap: var(--space-2);
   color: var(--text-muted);
   cursor: pointer;
   user-select: none;
-  overflow: hidden;
-  white-space: nowrap;
   transition:
     color var(--dur-fast) ease,
     background var(--dur-fast) ease;
 }
 
-.headerCell:hover {
+.headerRow > .headerCell:hover {
   color: var(--text-secondary);
   background: var(--bg-hover);
 }
 
+.headerRow > .headerCell[aria-sort] {
+  color: var(--text-primary);
+}
+
+/* Right-aligned over the right-aligned numbers */
+.headerRow > .colSize {
+  justify-content: flex-end;
+}
+
+.headerLabel {
+  font-family: var(--font-ui);
+  font-size: var(--font-size-tiny);
+  font-weight: var(--font-weight-semibold);
+  letter-spacing: var(--tracking-caps);
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
 .sortArrow {
-  font-size: 9px;
-  margin-left: var(--space-2);
+  flex-shrink: 0;
   color: var(--accent);
+}
+
+.sortArrow[data-direction='desc'] {
+  transform: rotate(180deg);
 }
 
 .fileList {
@@ -41,6 +61,10 @@
   flex: 1;
   overflow-y: auto;
   overflow-x: hidden;
+  /* Reserve the scrollbar on both edges so rows never shift when a listing
+     starts to scroll, and the cursor bar sits in a symmetric inset that the
+     header padding mirrors. */
+  scrollbar-gutter: stable both-edges;
   /* --font-family is the user-set list font (mono by default) */
   font-family: var(--font-family);
   font-size: var(--font-size);
@@ -62,13 +86,34 @@
   height: var(--row-height);
   align-items: center;
   cursor: default;
-  border-radius: 0;
-  color: var(--text-primary);
-  transition: background var(--dur-fast) ease;
+  border-radius: var(--radius-xs);
+  /* --entry-text is lowered by an inactive panel (panels.module.css) */
+  color: var(--entry-text, var(--text-primary));
+  /* No background transition: it smears the cursor bar on key-repeat. */
 }
 
-/* Subtle zebra for scanability */
-.entryRow:nth-child(even):not(.cursor):not(.selected):not(.cursorInactive) {
+/* ── Virtualized listing ──
+   .listSpacer has the height of the whole listing; .listWindow holds only the
+   mounted rows, shifted to their place; .listPinned keeps one off-window row
+   (the one being renamed) mounted at its own position. */
+.listSpacer {
+  position: relative;
+  width: 100%;
+  overflow: hidden;
+}
+
+.listWindow {
+  will-change: transform;
+}
+
+.listPinned {
+  position: absolute;
+  left: 0;
+  right: 0;
+}
+
+/* Subtle zebra for scanability (by listing index: rows are windowed) */
+.entryRow.striped:not(.cursor):not(.selected):not(.cursorInactive) {
   background: var(--row-stripe);
 }
 
@@ -77,8 +122,14 @@
 }
 
 .entryRow.cursor {
-  background: color-mix(in srgb, var(--bg-cursor) 55%, transparent);
-  color: var(--text-on-accent);
+  background: var(--bg-cursor-row);
+  color: var(--text-cursor);
+}
+
+.entryRow.cursor .colExt,
+.entryRow.cursor .colSize,
+.entryRow.cursor .colDate {
+  color: color-mix(in srgb, var(--text-cursor) 82%, transparent);
 }
 
 .entryRow.cursorInactive {
@@ -98,15 +149,52 @@
   color: color-mix(in srgb, var(--text-selected) 85%, transparent);
 }
 
+/* Cursor on a selected row: it must not read as a plain cursor row. The row
+   keeps the cursor bar but carries the selection mark — a bar in the theme's
+   selection-mark colour on the leading edge and the name in that colour. */
 .entryRow.cursor.selected {
-  background: var(--bg-cursor);
-  color: var(--text-on-accent);
+  background: var(--bg-cursor-selected);
+  color: var(--text-cursor);
+  box-shadow:
+    inset 4px 0 0 var(--mark-selected),
+    inset 0 0 0 1px var(--mark-selected);
+}
+
+.entryRow.cursor.selected .fileName {
+  color: var(--mark-selected-text);
+  font-weight: var(--font-weight-semibold);
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+}
+
+/* Selected rows away from the cursor get the same leading mark, so the
+   selection reads as one family whether or not the cursor sits on it. */
+.entryRow.selected:not(.cursor) {
+  box-shadow: inset 4px 0 0 var(--mark-selected);
+}
+
+.entryRow.cursorInactive.selected {
+  box-shadow:
+    inset 4px 0 0 var(--mark-selected),
+    inset 0 0 0 1px var(--border-subtle);
 }
 
 .entryRow.cursor.selected .colExt,
 .entryRow.cursor.selected .colSize,
 .entryRow.cursor.selected .colDate {
-  color: color-mix(in srgb, var(--text-on-accent) 85%, transparent);
+  color: color-mix(in srgb, var(--text-cursor) 82%, transparent);
+}
+
+/* A run of highlighted rows reads as one block: square the inner corners. */
+.entryRow:is(.selected, .cursor):has(+ :is(.selected, .cursor)) {
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+.entryRow:is(.selected, .cursor) + :is(.selected, .cursor) {
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
 }
 
 .sizeLoading {
@@ -181,7 +269,7 @@
 }
 
 .entryRow:not(.cursor):not(.selected):not(.cursorInactive):not(.errorEntry)[data-kind] .fileName {
-  color: color-mix(in srgb, var(--entry-tint) 55%, var(--text-primary));
+  color: color-mix(in srgb, var(--entry-tint) 55%, var(--entry-text, var(--text-primary)));
 }
 
 .colName {
@@ -201,18 +289,22 @@
 }
 
 .icon {
-  font-size: 14px;
+  font-size: var(--icon-size);
   flex-shrink: 0;
   width: 18px;
   text-align: center;
-  opacity: 0.9;
+  opacity: var(--entry-icon-opacity, 0.9);
 }
 
 .colExt {
-  width: 5em;
+  /* Column widths are ch of the small list face + the shared cell padding;
+     ColumnHeaders reuses these classes, so header and rows always agree.
+     7ch: six-character extensions ("db-shm", "fcbak2") fit whole even in a
+     proportional list font, where "m"/"w" run wider than one ch. */
+  width: calc(7ch + 2 * var(--chrome-padding-x));
   padding: 0 var(--chrome-padding-x);
   font-size: var(--font-size-small);
-  color: var(--text-secondary);
+  color: var(--entry-text-secondary, var(--text-secondary));
   text-align: left;
   flex-shrink: 0;
   overflow: hidden;
@@ -221,11 +313,12 @@
 }
 
 .colSize {
-  width: 7.5em;
+  /* 9ch: the widest value below the 10 MB compact cutoff ("9,999,999") */
+  width: calc(9ch + 2 * var(--chrome-padding-x));
   padding: 0 var(--chrome-padding-x);
   text-align: right;
   font-size: var(--font-size-small);
-  color: var(--text-secondary);
+  color: var(--entry-text-secondary, var(--text-secondary));
   font-variant-numeric: tabular-nums;
   flex-shrink: 0;
   overflow: hidden;
@@ -323,4 +416,22 @@
   outline: 2px dashed var(--accent);
   outline-offset: -2px;
   background: color-mix(in srgb, var(--bg-selected) 55%, transparent);
+}
+
+/* ── Narrow panels ──
+   The panel is an inline-size container (panels.module.css). Give the Name
+   column its room back by dropping Date first, then Ext; header cells share
+   the same classes so they follow. */
+@container (max-width: 520px) {
+  .colDate,
+  .headerRow > .colDate {
+    display: none;
+  }
+}
+
+@container (max-width: 340px) {
+  .colExt,
+  .headerRow > .colExt {
+    display: none;
+  }
 }

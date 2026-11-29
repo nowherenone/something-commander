@@ -1,0 +1,171 @@
+.overlay {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-dialog);
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  padding-top: 12vh;
+  background: var(--overlay-bg);
+}
+
+.palette {
+  width: min(620px, calc(100vw - 48px));
+  max-height: 60vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-secondary);
+  border: var(--border-width) solid var(--border-color);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-dialog);
+  overflow: hidden;
+  animation: paletteIn 110ms ease-out;
+}
+
+@keyframes paletteIn {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.985);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .palette {
+    animation: none;
+  }
+}
+
+.input {
+  height: 44px;
+  padding: 0 var(--space-6);
+  background: transparent;
+  border: none;
+  border-bottom: var(--border-width) solid var(--border-subtle);
+  color: var(--text-primary);
+  font-size: var(--font-size-title);
+  outline: none;
+}
+
+.input::placeholder {
+  color: var(--text-muted);
+}
+
+.list {
+  overflow-y: auto;
+  padding: var(--space-3);
+}
+
+.item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-5);
+  padding: var(--space-3) var(--space-5);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  color: var(--text-primary);
+  font-size: var(--font-size-ui);
+}
+
+.itemActive {
+  background: var(--accent-tint);
+}
+
+.kind {
+  flex-shrink: 0;
+  width: 64px;
+  color: var(--text-muted);
+  font-size: var(--font-size-small);
+}
+
+.label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.path {
+  font-family: var(--font-mono);
+  font-size: var(--font-size-small);
+  /* Long paths lose their head, not their tail: the folder name at the end
+     is what tells two entries apart. (The text itself stays left-to-right —
+     it is wrapped in <bdi>.) */
+  direction: rtl;
+  text-align: left;
+}
+
+.path > bdi {
+  unicode-bidi: isolate;
+  direction: ltr;
+}
+
+.chord {
+  flex-shrink: 0;
+  padding: 1px var(--space-3);
+  border: var(--border-width) solid var(--border-subtle);
+  border-radius: var(--radius-xs);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-small);
+}
+
+.empty {
+  padding: var(--space-6);
+  color: var(--text-muted);
+  text-align: center;
+  font-size: var(--font-size-small);
+}
+
+/* Keybinding editor (Settings ▸ Keyboard) */
+.kbToolbar {
+  display: flex;
+  gap: var(--space-4);
+  margin-bottom: var(--space-4);
+}
+
+.kbFilter {
+  flex: 1;
+}
+
+.kbChord {
+  min-width: 120px;
+  padding: 2px var(--space-4);
+  background: transparent;
+  border: var(--border-width) solid var(--border-subtle);
+  border-radius: var(--radius-xs);
+  color: var(--accent);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-small);
+  text-align: left;
+  cursor: pointer;
+}
+
+.kbChord:hover:not(:disabled) {
+  border-color: var(--border-focus);
+}
+
+.kbChord:disabled {
+  color: var(--text-muted);
+  cursor: default;
+  border-style: dashed;
+}
+
+.kbCapturing {
+  color: var(--text-primary);
+  border-color: var(--border-focus);
+  box-shadow: var(--focus-ring);
+}
+
+.kbConflict {
+  margin-left: var(--space-4);
+  color: var(--danger);
+  font-size: var(--font-size-small);
+}
+
+/* The list is the only thing that scrolls on the Keyboard tab: it shrinks
+   with the window so the dialog body never needs a second scrollbar. */
+.kbScroll {
+  max-height: max(96px, min(46vh, calc(85vh - 300px)));
+  overflow-y: auto;
+}

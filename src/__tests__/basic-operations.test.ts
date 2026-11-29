@@ -56,7 +56,10 @@ describe('basic local filesystem operations', () => {
     await fs.mkdir(dest)
 
     manager = new PluginManager()
-    local = new LocalFilesystemPlugin()
+    // F8 now goes to the trash; stand in for the OS trash by removing the path.
+    local = new LocalFilesystemPlugin({
+      trashItem: (p) => fs.rm(p, { recursive: true })
+    })
     await local.initialize()
     manager.register(local)
 

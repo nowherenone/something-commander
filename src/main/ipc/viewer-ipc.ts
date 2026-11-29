@@ -3,6 +3,7 @@ import * as path from 'path'
 import { is } from '@electron-toolkit/utils'
 import { IPC_CHANNELS } from '@shared/types/ipc-channels'
 import { pluginManager } from '../plugins/plugin-manager'
+import { ARCHIVE_PLUGIN_ID, isArchiveEntryId } from '@shared/location-id'
 
 type UtilWindowKind = 'viewer' | 'editor'
 
@@ -14,8 +15,10 @@ function parseScopedPath(filePath: string): { pluginId: string; entryId: string 
   if (pipe > 0) {
     return { pluginId: filePath.slice(0, pipe), entryId: filePath.slice(pipe + 1) }
   }
-  if (filePath.includes('::')) {
-    return { pluginId: 'archive', entryId: filePath }
+  // Decided by the shared id codec: sftp / s3 ids and odd local file names
+  // contain `::` too and are not archives.
+  if (isArchiveEntryId(filePath)) {
+    return { pluginId: ARCHIVE_PLUGIN_ID, entryId: filePath }
   }
   return { pluginId: LOCAL, entryId: filePath }
 }

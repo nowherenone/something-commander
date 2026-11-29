@@ -2,7 +2,9 @@ import {
   S3Client,
   ListObjectsV2Command,
   GetObjectCommand,
+  HeadObjectCommand,
   DeleteObjectCommand,
+  DeleteObjectsCommand,
   PutObjectCommand
 } from '@aws-sdk/client-s3'
 import { Upload } from '@aws-sdk/lib-storage'
@@ -17,6 +19,7 @@ import type {
   OperationResult
 } from '@shared/types'
 import { makeDirectoryEntry, makeFileEntry } from '../base-plugin'
+import { joinDestIdOrEmpty } from '@shared/location-id'
 
 interface S3Connection {
   id: string
@@ -129,7 +132,9 @@ export class S3Plugin implements BrowsePlugin {
   }
 
   getSupportedOperations(): PluginOperation[] {
-    return ['copy', 'delete', 'rename', 'createDirectory', 'move']
+    // Only what executeOperation really implements (S3 has no rename; copy
+    // and move in and out go through createReadStream / writeFromStream).
+    return ['delete', 'createDirectory']
   }
 
   async enumerateFiles(
@@ -138,57 +143,97 @@ export class S3Plugin implements BrowsePlugin {
   ): Promise<Array<{ sourcePath: string; destPath: string; size: number; isDirectory: boolean; relativePath: string }>> {
     const result: Array<{ sourcePath: string; destPath: string; size: number; isDirectory: boolean; relativePath: string }> = []
 
-    const listAll = async (conn: S3Connection, prefix: string): Promise<any[]> => {
-      const all: any[] = []
-      let ContinuationToken: string | undefined
-      do {
-        const resp = await conn.client.send(
-          new ListObjectsV2Command({
-            Bucket: conn.bucket,
-            Prefix: prefix || undefined,
-            ContinuationToken
-          })
-        )
-        if (resp.Contents) all.push(...resp.Contents)
-        if (resp.CommonPrefixes) all.push(...(resp.CommonPrefixes as any[]).map((p: any) => ({ Key: p.Prefix, isPrefix: true })))
-        ContinuationToken = resp.NextContinuationToken
-      } while (ContinuationToken)
-      return all
-    }
-
     for (const entryId of entryIds) {
-      const [connId, prefix] = this.parseLocation(entryId)
+      const [connId, key] = this.parseLocation(entryId)
       const conn = this.connections.get(connId)
-      if (!conn) continue
-      const name = prefix ? prefix.replace(/\/$/, '').split('/').pop() || '' : ''
-      const destBase = destDir ? `${destDir}/${name}`.replace(/\/+/, '/') : name
+      if (!conn) throw new Error(`Not connected: ${connId}`)
 
-      try {
-        const objects = await listAll(conn, prefix || '')
-        const seenDirs = new Set<string>()
-        for (const obj of objects) {
-          if (!obj.Key) continue
-          const key = obj.Key
-          const rel = prefix ? key.slice(prefix.length) : key
-          if (!rel || rel.endsWith('/')) continue
-          const size = obj.Size || 0
-          const parts = rel.split('/').filter(Boolean)
-          let curRel = ''
-          for (let i = 0; i < parts.length - 1; i++) {
-            curRel = curRel ? `${curRel}/${parts[i]}` : parts[i]
-            const dirRel = curRel
-            if (!seenDirs.has(dirRel)) {
-              seenDirs.add(dirRel)
-              result.push({ sourcePath: `${connId}::${prefix || ''}${dirRel}/`, destPath: `${destBase}/${dirRel}`, size: 0, isDirectory: true, relativePath: dirRel })
-            }
-          }
-          result.push({ sourcePath: `${connId}::${key}`, destPath: `${destBase}/${rel}`, size, isDirectory: false, relativePath: rel })
+      const isPrefix = key === '' || key.endsWith('/')
+      const name = key.replace(/\/+$/, '').split('/').pop() || ''
+
+      if (!isPrefix) {
+        // A single object. (Listing by prefix here would also match
+        // "report.txt.bak" for "report.txt".)
+        const head = await conn.client.send(new HeadObjectCommand({ Bucket: conn.bucket, Key: key }))
+        result.push({
+          sourcePath: entryId,
+          destPath: joinDestIdOrEmpty(destDir, name),
+          size: head.ContentLength || 0,
+          isDirectory: false,
+          relativePath: name
+        })
+        continue
+      }
+
+      // A "folder": every key under the prefix. relativePath starts with the
+      // folder's own name, like every other plugin's enumerate.
+      const seenDirs = new Set<string>()
+      const pushDir = (rel: string): void => {
+        if (!rel || seenDirs.has(rel)) return
+        seenDirs.add(rel)
+        const sub = name ? rel.slice(name.length + 1) : rel
+        result.push({
+          sourcePath: `${connId}::${key}${sub ? sub + '/' : ''}`,
+          destPath: joinDestIdOrEmpty(destDir, rel),
+          size: 0,
+          isDirectory: true,
+          relativePath: rel
+        })
+      }
+      pushDir(name)
+
+      for (const obj of await this.listAllKeys(conn, key)) {
+        const sub = obj.Key.slice(key.length)
+        if (!sub) continue // the folder's own marker object
+        const parts = sub.split('/').filter(Boolean)
+        const isMarker = sub.endsWith('/')
+        const dirParts = isMarker ? parts : parts.slice(0, -1)
+        let cur = name
+        for (const part of dirParts) {
+          cur = cur ? `${cur}/${part}` : part
+          pushDir(cur)
         }
-      } catch {
-        // skip
+        if (isMarker) continue
+        const rel = name ? `${name}/${sub}` : sub
+        result.push({
+          sourcePath: `${connId}::${obj.Key}`,
+          destPath: joinDestIdOrEmpty(destDir, rel),
+          size: obj.Size || 0,
+          isDirectory: false,
+          relativePath: rel
+        })
       }
     }
     return result
+  }
+
+  /** Every key under `prefix` (no delimiter), following pagination. */
+  private async listAllKeys(
+    conn: S3Connection,
+    prefix: string
+  ): Promise<Array<{ Key: string; Size?: number }>> {
+    const all: Array<{ Key: string; Size?: number }> = []
+    let ContinuationToken: string | undefined
+    do {
+      const resp = await conn.client.send(
+        new ListObjectsV2Command({
+          Bucket: conn.bucket,
+          Prefix: prefix || undefined,
+          ContinuationToken
+        })
+      )
+      for (const obj of resp.Contents ?? []) {
+        if (obj.Key) all.push({ Key: obj.Key, Size: obj.Size })
+      }
+      ContinuationToken = resp.IsTruncated ? resp.NextContinuationToken : undefined
+    } while (ContinuationToken)
+    return all
+  }
+
+  /** Prefix form of a directory location: '' for the root, else ends with '/'. */
+  private dirPrefix(raw: string): string {
+    const trimmed = raw.replace(/^\/+/, '')
+    return trimmed && !trimmed.endsWith('/') ? trimmed + '/' : trimmed
   }
 
   async executeOperation(op: OperationRequest): Promise<OperationResult> {
@@ -199,7 +244,32 @@ export class S3Plugin implements BrowsePlugin {
             const [connId, key] = this.parseLocation(entry.id)
             const conn = this.connections.get(connId)
             if (!conn) throw new Error('Not connected')
-            await conn.client.send(new DeleteObjectCommand({ Bucket: conn.bucket, Key: key }))
+            if (!entry.isContainer && !key.endsWith('/')) {
+              await conn.client.send(new DeleteObjectCommand({ Bucket: conn.bucket, Key: key }))
+              continue
+            }
+            // A "folder" is every key sharing the prefix — deleting only the
+            // marker object left all of its content behind.
+            const prefix = this.dirPrefix(key)
+            if (!prefix) throw new Error('Cannot delete the bucket root')
+            const keys = (await this.listAllKeys(conn, prefix)).map((o) => o.Key)
+            if (op.onlyIfEmpty) {
+              // Post-move cleanup: never recursive. Remove just the marker,
+              // and only when nothing else lives under the prefix.
+              if (keys.some((k) => k !== prefix)) continue
+              await conn.client.send(new DeleteObjectCommand({ Bucket: conn.bucket, Key: prefix }))
+              continue
+            }
+            for (let i = 0; i < keys.length; i += 1000) {
+              const resp = await conn.client.send(
+                new DeleteObjectsCommand({
+                  Bucket: conn.bucket,
+                  Delete: { Objects: keys.slice(i, i + 1000).map((Key) => ({ Key })), Quiet: true }
+                })
+              )
+              const failed = resp.Errors?.[0]
+              if (failed) throw new Error(`Failed to delete ${failed.Key}: ${failed.Message || failed.Code}`)
+            }
           }
           return { success: true }
         }
@@ -208,7 +278,7 @@ export class S3Plugin implements BrowsePlugin {
           const conn = this.connections.get(connId)
           if (!conn) throw new Error('Not connected')
           // S3 "directories" are just prefixes; create a zero-byte marker
-          const key = `${parentPrefix}${op.name}/`
+          const key = `${this.dirPrefix(parentPrefix)}${op.name}/`
           await conn.client.send(new PutObjectCommand({ Bucket: conn.bucket, Key: key, Body: '' }))
           return { success: true }
         }
@@ -244,8 +314,9 @@ export class S3Plugin implements BrowsePlugin {
     const [connId, key] = this.parseLocation(entryId)
     const conn = this.connections.get(connId)
     if (!conn || !key) throw new Error('Not connected')
+    // HEAD, not GET: a GET opens the object body just to read its length.
     const response = await conn.client.send(
-      new GetObjectCommand({ Bucket: conn.bucket, Key: key })
+      new HeadObjectCommand({ Bucket: conn.bucket, Key: key })
     )
     return response.ContentLength || 0
   }
@@ -290,7 +361,7 @@ export class S3Plugin implements BrowsePlugin {
     const conn = this.connections.get(connId)
     if (!conn) return { success: false, bytesWritten: 0, error: 'Not connected' }
 
-    const key = `${prefix}${fileName}`
+    const key = `${this.dirPrefix(prefix)}${fileName}`
 
     try {
       // Use multipart upload for large files
@@ -354,8 +425,23 @@ export class S3Plugin implements BrowsePlugin {
 
   async statEntry(entryId: string): Promise<{ size: number; modifiedAt: number; isDirectory?: boolean } | null> {
     try {
-      const size = await this.getSize(entryId)
-      return { size, modifiedAt: 0 }
+      const [connId, key] = this.parseLocation(entryId)
+      const conn = this.connections.get(connId)
+      if (!conn) return null
+      if (key && !key.endsWith('/')) {
+        const head = await conn.client.send(new HeadObjectCommand({ Bucket: conn.bucket, Key: key }))
+        return {
+          size: head.ContentLength || 0,
+          modifiedAt: head.LastModified?.getTime() || 0,
+          isDirectory: false
+        }
+      }
+      // A prefix "exists" when at least one key lives under it.
+      const resp = await conn.client.send(
+        new ListObjectsV2Command({ Bucket: conn.bucket, Prefix: key || undefined, MaxKeys: 1 })
+      )
+      if (key && !resp.Contents?.length) return null
+      return { size: 0, modifiedAt: 0, isDirectory: true }
     } catch {
       return null
     }

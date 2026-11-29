@@ -132,7 +132,8 @@ describe('ArchivePlugin write operations', () => {
       expect(result[0].relativePath).toBe('readme.txt')
       expect(result[0].size).toBe(5)
       expect(result[0].isDirectory).toBe(false)
-      expect(result[0].destPath).toBe(path.join('/dest', 'readme.txt'))
+      // The destination's own separator is kept (a '/' folder may be remote).
+      expect(result[0].destPath).toBe('/dest/readme.txt')
     })
 
     it('enumerates a directory recursively', async () => {
@@ -175,10 +176,11 @@ describe('ArchivePlugin write operations', () => {
       expect(result).toHaveLength(2)
     })
 
-    it('returns empty for missing entry', async () => {
+    it('rejects for a missing entry (an empty list would read as "nothing to copy, success")', async () => {
       const zipPath = await createTestZip(tmpDir, 'test.zip', { 'a.txt': 'a' })
-      const result = await plugin.enumerateFiles([`${zipPath}::nope.txt`], '/dest')
-      expect(result).toHaveLength(0)
+      await expect(plugin.enumerateFiles([`${zipPath}::nope.txt`], '/dest')).rejects.toThrow(
+        /not found in archive/i
+      )
     })
   })
 

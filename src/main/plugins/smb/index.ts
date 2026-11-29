@@ -10,6 +10,7 @@ import type {
   OperationResult
 } from '@shared/types'
 import { makeDirectoryEntry, makeFileEntry, getExtension } from '../base-plugin'
+import { joinDestIdOrEmpty } from '@shared/location-id'
 import { smbError } from '../shared/smb-errors'
 
 interface SmbConnection {
@@ -201,6 +202,18 @@ export class SmbPlugin implements BrowsePlugin {
             if (!p.share) throw new Error('Cannot delete at server root')
             const remotePath = p.path || ''
             if (entry.isContainer) {
+              if (op.onlyIfEmpty) {
+                // Post-move cleanup must never take content with it. SMB's
+                // remove may or may not refuse a non-empty folder depending
+                // on the server, so look first and leave it if anything
+                // (other than the `.` / `..` pseudo entries) is inside.
+                const listing = (await tree.readDirectory(remotePath || undefined)) as Array<{ filename: string }>
+                const hasEntries = listing.some((item) => {
+                  const name = item.filename.replace(/^\.[\\/]/, '')
+                  return name !== '' && name !== '.' && name !== '..'
+                })
+                if (hasEntries) continue
+              }
               await tree.removeDirectory(remotePath)
             } else {
               await tree.removeFile(remotePath)
@@ -248,7 +261,7 @@ export class SmbPlugin implements BrowsePlugin {
     const result: Array<{ sourcePath: string; destPath: string; size: number; isDirectory: boolean; relativePath: string }> = []
 
     // node-smb2 types use BigInt (object wrapper) not bigint (primitive)
-    // eslint-disable-next-line @typescript-eslint/no-wrapper-builtins
+    // eslint-disable-next-line @typescript-eslint/no-wrapper-object-types
     type DirEntry = { filename: string; type: string; fileSize: BigInt | bigint | number }
 
     const itemSize = (item: DirEntry): number =>
@@ -257,15 +270,15 @@ export class SmbPlugin implements BrowsePlugin {
     const stripPrefix = (fn: string): string =>
       fn.replace(/^\.\//, '').replace(/^\.\\/, '')
 
-    const walkDir = async (serverId: string, share: string, remotePath: string, destBase: string, relBase: string): Promise<void> => {
+    const walkDir = async (serverId: string, share: string, remotePath: string, _destBase: string, relBase: string): Promise<void> => {
       const tree = await this.getOrOpenTree(serverId, share)
       const listing = await tree.readDirectory(remotePath || undefined)
       for (const item of listing) {
         const name = stripPrefix(item.filename)
         if (name === '.' || name === '..' || name === '') continue
         const childRemote = remotePath ? `${remotePath}/${name}` : name
-        const childDest = `${destBase}/${name}`
         const childRel = relBase ? `${relBase}/${name}` : name
+        const childDest = joinDestIdOrEmpty(destDir, childRel)
         const childEntryId = `${serverId}/${share}/${childRemote}`.replace(/\/+/g, '/').replace(/\/$/, '')
 
         if (item.type === 'Directory') {
@@ -325,12 +338,12 @@ export class SmbPlugin implements BrowsePlugin {
             const isDir = info ? info.type === 'Directory' : false
 
             if (isDir) {
-              const dirDest = `${destDir}/${name}`
+              const dirDest = joinDestIdOrEmpty(destDir, name)
               result.push({ sourcePath: entryId, destPath: dirDest, size: 0, isDirectory: true, relativePath: name })
               await walkDir(serverId, sh, remotePath, dirDest, name)
             } else {
               const size = info ? itemSize(info) : 0
-              result.push({ sourcePath: entryId, destPath: `${destDir}/${name}`, size, isDirectory: false, relativePath: name })
+              result.push({ sourcePath: entryId, destPath: joinDestIdOrEmpty(destDir, name), size, isDirectory: false, relativePath: name })
             }
           }
         }

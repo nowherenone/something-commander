@@ -8,6 +8,10 @@ export type OperationRequest =
       sourceEntries: Entry[]
       destinationLocationId: string
       destinationPluginId: string
+      /** Name to give the moved entry at the destination (one step, no detour). */
+      destinationName?: string
+      /** Replace an existing destination file; only after the user chose Overwrite. */
+      overwrite?: boolean
     }
   | {
       op: 'move'
@@ -15,8 +19,15 @@ export type OperationRequest =
       destinationLocationId: string
       destinationPluginId: string
     }
-  | { op: 'delete'; entries: Entry[] }
-  | { op: 'rename'; entry: Entry; newName: string }
+  | {
+      op: 'delete'
+      entries: Entry[]
+      /** Remove directories only when empty (never recursive). Used after a move. */
+      onlyIfEmpty?: boolean
+      /** Send to the OS trash instead of deleting permanently, where supported. */
+      toTrash?: boolean
+    }
+  | { op: 'rename'; entry: Entry; newName: string; overwrite?: boolean }
   | { op: 'createDirectory'; parentLocationId: string; name: string }
 
 export interface OperationResult {

@@ -3,7 +3,9 @@ export type {
   BrowsePlugin,
   PluginManifest,
   ReadDirectoryResult,
-  ColumnDefinition
+  ColumnDefinition,
+  EnumerateOptions,
+  EnumeratedItem
 } from './plugin'
 export type {
   PluginOperation,

@@ -30,6 +30,7 @@ import { findOpenableEntry, runBuiltin } from '../../commands/cmdline-builtins'
 import { exitStatus, pathCommands, startRun, type RunHandle } from '../../commands/cmdline-runner'
 import { CommandOutput, type RunView } from './CommandOutput'
 import { showToast } from './Toast'
+import { isModalOpen } from '../../hooks/useKeyboard'
 import styles from '../../styles/commandline.module.css'
 
 const NOT_LOCAL_HINT = 'Not a local directory — only cd, j and mkdir work here'
@@ -80,6 +81,22 @@ export function CommandLine(): React.JSX.Element {
   const local = isLocalDirectory(tab.pluginId, tab.locationId)
   const cwd = local ? tab.locationId! : tab.locationDisplay || ''
   const isRunning = view?.state === 'running'
+
+  // Esc from the file panel closes finished output (the keyboard goes back to
+  // the panel after every run, so the line's own Esc is often out of reach).
+  useEffect(() => {
+    if (!view || isRunning) return
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key !== 'Escape' || e.defaultPrevented || isModalOpen()) return
+      const el = document.activeElement
+      if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) return
+      e.preventDefault()
+      e.stopImmediatePropagation()
+      setView(null)
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  }, [view, isRunning])
   const platform = rendererPlatform()
   const windows = platform === 'win32'
 
@@ -100,6 +117,13 @@ export function CommandLine(): React.JSX.Element {
   }, [command])
 
   const focusInput = useCallback(() => inputRef.current?.focus(), [])
+  /** After a panel-driving built-in (cd, j, mkdir) or opening a file, the
+   * keyboard is the panel's again, as in Total Commander: arrows, Enter and
+   * F-keys act on the list just moved to. Shell runs keep the line focused
+   * (Ctrl+C stops, the next command follows). Typing returns here anyway. */
+  const backToPanel = useCallback(() => {
+    if (document.activeElement === inputRef.current && commandRef.current === '') inputRef.current?.blur()
+  }, [])
 
   const setLine = useCallback((value: string, caret = value.length) => {
     pendingCaret.current = caret
@@ -233,7 +257,8 @@ export function CommandLine(): React.JSX.Element {
         const res = await runBuiltin(panel, parsed.name, parsed.args)
         if (res.error) showMessage(trimmed, res.error, true)
         else if (res.info) showMessage(trimmed, res.info, false)
-        focusInput()
+        if (res.error) focusInput()
+        else backToPanel()
         return
       }
 
@@ -256,7 +281,8 @@ export function CommandLine(): React.JSX.Element {
           setView(null)
           const err = await window.api.util.openFile(entry.id)
           if (err) showMessage(trimmed, err, true, `Could not open ${entry.name}`)
-          focusInput()
+          if (err) focusInput()
+          else backToPanel()
           return
         }
       }
@@ -324,7 +350,7 @@ export function CommandLine(): React.JSX.Element {
       refresh('right')
       focusInput()
     },
-    [isRunning, platform, refresh, focusInput, showMessage, resetOutput, streamOne, write]
+    [isRunning, platform, refresh, focusInput, backToPanel, showMessage, resetOutput, streamOne, write]
   )
 
   // ── Completion ─────────────────────────────────────────────────────────
@@ -542,6 +568,13 @@ export function CommandLine(): React.JSX.Element {
         return
       }
 
+      if (command === '' && !e.ctrlKey && !e.altKey && !e.metaKey && (e.key === 'Enter' || e.key === 'Backspace')) {
+        // An empty line has nothing to run or edit: hand the keyboard back so
+        // the next Enter opens the cursor item and Backspace goes up.
+        inputRef.current?.blur()
+        return
+      }
+
       if (e.key === 'Enter') {
         e.preventDefault()
         if (document.activeElement !== inputRef.current) return
@@ -641,7 +674,11 @@ export function CommandLine(): React.JSX.Element {
               setCommand(e.target.value)
               setHistoryIndex(-1)
               setSuggest(null)
+              // Emptied by Backspace/Delete: back to the panel, so the next
+              // Enter / Backspace reaches the file list, as in Total Commander.
+              if (e.target.value === '') e.target.blur()
             }}
+            data-command-line=""
             onKeyDown={handleKeyDown}
             onBlur={() => {
               setDropdown(null)

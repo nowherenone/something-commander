@@ -72,6 +72,9 @@ export interface ArchiveDriver {
   /** Move entries to a new directory within the same archive. */
   moveEntries?(archivePath: string, srcPaths: string[], destInternalDir: string): Promise<void>
 
+  /** Create an (empty) directory entry, e.g. "docs/new/". Existing entries are kept. */
+  addDirectory?(archivePath: string, dirPath: string): Promise<void>
+
   /**
    * Write a file from a stream into the archive.
    * Creates the archive if it doesn't exist. Overwrites an existing entry at entryPath.

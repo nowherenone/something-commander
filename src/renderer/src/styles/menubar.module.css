@@ -2,7 +2,7 @@
   display: flex;
   align-items: center;
   height: var(--menubar-height);
-  background: var(--bg-secondary);
+  background: var(--bg-bar);
   border-bottom: var(--border-width) solid var(--border-subtle);
   padding: 0 var(--space-3);
   flex-shrink: 0;
@@ -19,7 +19,7 @@
   background: transparent;
   border: none;
   border-radius: var(--radius-xs);
-  color: var(--text-secondary);
+  color: var(--text-bar);
   font-family: var(--font-ui);
   font-size: var(--font-size-small);
   font-weight: var(--font-weight-medium);
@@ -31,13 +31,14 @@
 }
 
 .menuItem:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
+  background: var(--bg-bar-hover);
+  color: var(--text-bar-strong);
 }
 
-.menuItemActive {
-  background: var(--accent) !important;
-  color: var(--text-on-accent) !important;
+.menuItem.menuItemActive,
+.menuItem.menuItemActive:hover {
+  background: var(--accent);
+  color: var(--text-on-accent);
 }
 
 .menuDropdown {
@@ -52,6 +53,11 @@
   z-index: var(--z-menu);
   padding: var(--space-2);
   -webkit-app-region: no-drag;
+  /* Never taller than the window below the menu bar: a long menu scrolls
+     instead of running off-screen at small window sizes. */
+  max-height: calc(100vh - var(--menubar-height, 30px) - var(--space-4) - 6px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .menuAction {
@@ -70,6 +76,32 @@
   text-align: left;
   white-space: nowrap;
   transition: background var(--dur-fast) ease;
+}
+
+/* Checkmark gutter: in a menu that has checkable items every label starts at
+   the same x, and the tick hangs in the gutter instead of indenting its label.
+   (The tick is the first character of the label text, hence ::first-letter.) */
+.menuDropdown:has([aria-checked]) .menuAction {
+  padding-left: calc(var(--space-4) + var(--menu-check-gutter));
+}
+
+.menuDropdown {
+  --menu-check-gutter: 18px;
+}
+
+.menuAction[aria-checked='true'] > span:first-child {
+  display: inline-block;
+}
+
+.menuAction[aria-checked='true'] > span:first-child::first-letter {
+  float: left;
+  margin-left: calc(-1 * var(--menu-check-gutter));
+  color: var(--accent);
+  font-weight: var(--font-weight-semibold);
+}
+
+.menuAction[aria-checked='true']:hover > span:first-child::first-letter {
+  color: var(--text-on-accent);
 }
 
 .menuAction:hover {
@@ -104,7 +136,7 @@
   font-size: var(--font-size-tiny);
   font-weight: var(--font-weight-medium);
   padding: 0 var(--space-4);
-  letter-spacing: 0.02em;
+  letter-spacing: var(--letter-spacing-ui);
   -webkit-app-region: no-drag;
 }
 
@@ -116,39 +148,42 @@
   -webkit-app-region: no-drag;
 }
 
+/* Update pill — an invitation, not an alarm: neutral accent chip. Only a
+   finished download (ready) changes hue; a failed check stays quiet and just
+   gains a small danger dot. */
 .updateBadge {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--space-2);
   height: 20px;
-  padding: 0 8px 0 6px;
-  border: var(--border-width) solid color-mix(in srgb, var(--accent) 45%, var(--border-color));
+  padding: 0 var(--space-4) 0 var(--space-3);
+  border: var(--border-width) solid color-mix(in srgb, var(--accent) 35%, transparent);
   border-radius: var(--radius-pill);
-  background: color-mix(in srgb, var(--accent) 16%, var(--bg-secondary));
+  background: var(--accent-soft);
   color: var(--accent);
   font-family: var(--font-ui);
-  font-size: 11px;
+  font-size: var(--font-size-tiny);
   font-weight: var(--font-weight-semibold);
-  letter-spacing: 0.01em;
+  letter-spacing: var(--letter-spacing-ui);
   cursor: pointer;
   white-space: nowrap;
   transition: background var(--dur-fast) ease, border-color var(--dur-fast) ease, color var(--dur-fast) ease;
 }
 
 .updateBadge:hover {
-  background: color-mix(in srgb, var(--accent) 28%, var(--bg-secondary));
+  background: var(--accent-tint);
   border-color: var(--accent);
   color: var(--accent-hover);
 }
 
 .updateBadgeReady {
-  border-color: color-mix(in srgb, var(--success) 50%, var(--border-color));
-  background: color-mix(in srgb, var(--success) 16%, var(--bg-secondary));
+  border-color: color-mix(in srgb, var(--success) 45%, transparent);
+  background: color-mix(in srgb, var(--success) 16%, transparent);
   color: var(--success);
 }
 
 .updateBadgeReady:hover {
-  background: color-mix(in srgb, var(--success) 28%, var(--bg-secondary));
+  background: color-mix(in srgb, var(--success) 26%, transparent);
   border-color: var(--success);
   color: var(--success);
 }
@@ -159,9 +194,23 @@
 }
 
 .updateBadgeError {
-  border-color: color-mix(in srgb, var(--danger) 45%, var(--border-color));
-  background: color-mix(in srgb, var(--danger) 12%, var(--bg-secondary));
-  color: var(--danger);
+  border-color: var(--border-color);
+  background: transparent;
+  color: var(--text-secondary);
+}
+
+.updateBadgeError:hover {
+  border-color: var(--border-color);
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.updateBadgeError::after {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--danger);
 }
 
 .updateBadgeLabel {

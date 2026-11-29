@@ -18,7 +18,7 @@ interface PluginsAPI {
   statEntry(
     pluginId: string,
     entryId: string
-  ): Promise<{ size: number; modifiedAt: number; isDirectory?: boolean } | null>
+  ): Promise<{ size: number; modifiedAt: number; isDirectory?: boolean; fileId?: string } | null>
   getSize(pluginId: string, entryId: string): Promise<number>
 }
 
@@ -40,8 +40,12 @@ interface UtilAPI {
     rootPath: string,
     pattern: string,
     contentPattern: string,
-    maxResults?: number
+    maxResults?: number,
+    searchId?: string
   ): Promise<Array<{ path: string; name: string; isDirectory: boolean; size: number }>>
+  cancelSearch(searchId: string): Promise<boolean>
+  notifyEntrySaved(pluginId: string, entryId: string): void
+  onEntrySaved(callback: (pluginId: string, entryId: string) => void): () => void
   copySingleFile(sourcePath: string, destPath: string, isDirectory: boolean): Promise<{ success: boolean; error?: string }>
   moveSingleFile(sourcePath: string, destPath: string, isDirectory: boolean): Promise<{ success: boolean; error?: string }>
   deleteSingle(targetPath: string): Promise<{ success: boolean; error?: string }>
@@ -107,10 +111,13 @@ interface UtilAPI {
   enumerateFiles(
     pluginId: string,
     entryIds: string[],
-    destDir: string
-  ): Promise<Array<{ sourcePath: string; destPath: string; size: number; isDirectory: boolean; relativePath: string }>>
+    destDir: string,
+    options?: { operation?: 'copy' | 'move'; destinationPluginId?: string }
+  ): Promise<Array<{ sourcePath: string; destPath: string; size: number; isDirectory: boolean; relativePath: string; isSymlink?: boolean }>>
   startNativeDrag(filePaths: string[]): void
   onDrivesChanged(callback: () => void): () => void
+  watchDirectories(dirs: string[]): void
+  onDirectoryChanged(callback: (dir: string) => void): () => void
 }
 
 interface StoreAPI {
@@ -129,6 +136,15 @@ interface UpdateAPI {
   quitAndInstall(): void
   onUpdateStatus(callback: (status: UpdateStatus) => void): () => void
   setAutoDownload(enabled: boolean): void
+}
+
+interface AppLifecycleAPI {
+  /**
+   * Register the handler the main process calls just before the main window
+   * closes (it waits for the returned promise, with a timeout). Returns an
+   * unsubscribe.
+   */
+  onFlushState(flush: () => Promise<void> | void): () => void
 }
 
 /** Streaming command-line runs (spawn, no PTY). */
@@ -150,6 +166,8 @@ interface SomethingCommanderAPI {
   util: UtilAPI
   store: StoreAPI
   update: UpdateAPI
+  /** Optional so test doubles without it keep type-checking at call sites. */
+  app?: AppLifecycleAPI
 }
 
 declare global {

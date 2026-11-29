@@ -81,7 +81,14 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
         break
       case 'error':
         set({
-          phase: get().phase === 'ready' ? 'ready' : 'error',
+          // A failure never hides an update we already know about: a download
+          // error falls back to 'available' so the badge can retry it.
+          phase:
+            get().phase === 'ready'
+              ? 'ready'
+              : get().availableVersion && get().phase !== 'checking'
+                ? 'available'
+                : 'error',
           lastError: typeof status.data === 'string' ? status.data : status.data?.message || String(status.data || 'Update error')
         })
         break
@@ -197,6 +204,11 @@ export function updateBadgeTitle(s: Pick<UpdateState, 'phase' | 'availableVersio
   }
 }
 
+/**
+ * The badge (and the "Install update" menu item) mean "there is an update to
+ * install". A check that merely failed has nothing to install, so 'error' is
+ * not shown — the failure is reported by the check's own toast instead.
+ */
 export function updateBadgeVisible(phase: UpdatePhase): boolean {
-  return phase === 'available' || phase === 'downloading' || phase === 'ready' || phase === 'error'
+  return phase === 'available' || phase === 'downloading' || phase === 'ready'
 }

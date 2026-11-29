@@ -20,9 +20,10 @@
   color: var(--text-primary);
 }
 
-.driveButtonOpen {
-  background: var(--accent) !important;
-  color: var(--text-on-accent) !important;
+.driveButton.driveButtonOpen,
+.driveButton.driveButtonOpen:hover {
+  background: var(--accent);
+  color: var(--text-on-accent);
 }
 
 .dropdown {
@@ -81,9 +82,10 @@
   color: var(--text-primary);
 }
 
-.itemActive {
-  background: var(--accent) !important;
-  color: var(--text-on-accent) !important;
+.item.itemActive,
+.item.itemActive:hover {
+  background: var(--accent);
+  color: var(--text-on-accent);
 }
 
 .itemIcon {
@@ -144,8 +146,8 @@
   opacity: 0.7;
 }
 
-.removeBtn:hover {
-  opacity: 1 !important;
+.item .removeBtn:hover {
+  opacity: 1;
   color: var(--danger);
   background: var(--danger-tint);
 }

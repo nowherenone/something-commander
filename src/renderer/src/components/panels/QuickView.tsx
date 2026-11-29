@@ -1,7 +1,7 @@
 import React, { useEffect, useState, useRef } from 'react'
 import { formatSize } from '../../utils/format'
 import { useSizeFormat } from '../../stores/settings-store'
-import { formatHexLines } from '../../utils/hex'
+import { bytesToHex, bytesToText, formatHexLines } from '../../utils/hex'
 import { FileContentView } from '../FileContentView'
 import { EntryIcon } from '../icons'
 import type { Entry } from '@shared/types'
@@ -48,7 +48,9 @@ export function QuickView({ entry, pluginId }: QuickViewProps): React.JSX.Elemen
           const raw =
             typeof result.data === 'string'
               ? result.data
-              : Buffer.from(result.data).toString(result.isBinary ? 'hex' : 'utf-8')
+              : result.isBinary
+                ? bytesToHex(result.data)
+                : bytesToText(result.data)
           const newLines = result.isBinary ? formatHexLines(raw) : raw.split('\n')
           setLines(newLines)
           setIsBinary(result.isBinary)

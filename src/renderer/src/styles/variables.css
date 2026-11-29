@@ -16,9 +16,29 @@
   --bg-header: #2a2d33;
   --bg-selected: color-mix(in srgb, #0a84ff 22%, #22242a);
   --bg-cursor: #0a84ff;
+  /* Cursor bar of the active panel: a solid fill + its own foreground, set per
+     theme so the row stays readable everywhere (never an alpha mix). */
+  --bg-cursor-row: #1a5fb4;
+  --bg-cursor-selected: #0a6fdc;
+  /* Selection mark: leading bar on selected rows, and the name colour when
+     the cursor sits on a selected row (must contrast --bg-cursor-selected). */
+  --mark-selected: #ffd60a;
+  --mark-selected-text: #ffe680;
+  --text-cursor: #ffffff;
   --bg-hover: color-mix(in srgb, #ffffff 5%, transparent);
   --bg-cursor-inactive: color-mix(in srgb, #ffffff 9%, transparent);
   --bg-input: #191b1f;
+  /* App bars (menu bar, function-key bar) and their keycaps. Themes that
+     paint the bars differently from dialogs (Classic) override these. */
+  --bg-bar: var(--bg-secondary);
+  --bg-bar-hover: var(--bg-hover);
+  --text-bar: var(--text-secondary);
+  --text-bar-strong: var(--text-primary);
+  --bg-keycap: var(--bg-tertiary);
+  --bg-keycap-hover: var(--bg-elevated);
+  --text-keycap: var(--text-primary);
+  /* Location bar of the active panel */
+  --bg-header-active: color-mix(in srgb, #0a84ff 13%, #2a2d33);
 
   /* ── Text ── */
   --text-primary: #e7e9ee;
@@ -32,6 +52,8 @@
   --border-color: #3d4047;
   --border-subtle: #30333a;
   --border-focus: #0a84ff;
+  /* The one keyboard-focus treatment: accent edge + soft halo */
+  --focus-ring: 0 0 0 2px var(--accent-soft);
   --border-width: 1px;
   --panel-border-width: 1px;
 
@@ -76,7 +98,10 @@
   --commandline-height: 32px;
   --dialog-header-height: 44px;
   --dialog-footer-height: 52px;
-  --splitter-width: 5px;
+  --splitter-width: 1px;
+  --splitter-hit: 8px;
+  --scrollbar-size: 9px;
+  --icon-size: 14px;
 
   /* ── Control heights (buttons/inputs/selects) ── */
   --control-height-sm: 22px;
@@ -128,8 +153,11 @@
   --row-stripe: color-mix(in srgb, #ffffff 2.5%, transparent);
 
   /* ── Typography: system UI for chrome, mono for lists/paths ── */
+  /* The file list face. Must equal the settings-store default (fontFamily):
+     the list paints with this before settings load, and a different value
+     here made the list flip fonts ~1.5 s after the first launch. */
   --font-family:
-    -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', system-ui, sans-serif;
+    'SF Mono', 'Cascadia Code', 'Menlo', 'Consolas', 'Fira Code', ui-monospace, monospace;
   --font-ui: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', system-ui, sans-serif;
   --font-mono:
     'SF Mono', 'Cascadia Code', 'Menlo', 'Consolas', 'Fira Code', ui-monospace, monospace;
@@ -138,6 +166,9 @@
   --font-size-ui: 13px;
   --font-size-title: 14px;
   --font-size-tiny: 11px;
+  --font-size-micro: 10px;
+  --font-size-display: 16px;
+  --font-size-hero: 28px;
   --font-weight-medium: 500;
   --font-weight-semibold: 600;
   --letter-spacing-ui: -0.01em;
@@ -147,6 +178,8 @@
   /* ── Motion (shared transition durations; keyframe animations exempt) ── */
   --dur-fast: 0.1s;
   --dur-med: 0.15s;
+  --dur-modal: 0.12s;
+  --dur-none: 0.01ms; /* prefers-reduced-motion */
 
   /* ── Layering (z-index scale, low → high; modules never hardcode) ── */
   --z-content: 1;
@@ -187,6 +220,14 @@
   --bg-header: #f0f2f5;
   --bg-selected: color-mix(in srgb, #0071e3 18%, #ffffff);
   --bg-cursor: #0071e3;
+  --bg-cursor-row: #0b63ce;
+  --bg-cursor-selected: #004a9f;
+  /* Selection mark: leading bar on selected rows, and the name colour when
+     the cursor sits on a selected row (must contrast --bg-cursor-selected). */
+  --mark-selected: #ff9500;
+  --mark-selected-text: #ffd27a;
+  --text-cursor: #ffffff;
+  --bg-header-active: color-mix(in srgb, #0071e3 11%, #f0f2f5);
   --bg-hover: color-mix(in srgb, #000000 5%, transparent);
   --bg-cursor-inactive: color-mix(in srgb, #000000 8%, transparent);
   --bg-input: #ffffff;
@@ -257,6 +298,14 @@
   --bg-header: #1e1f1c;
   --bg-selected: color-mix(in srgb, #28639a 40%, #272822);
   --bg-cursor: #28639a;
+  --bg-cursor-row: #2a6099;
+  --bg-cursor-selected: #3577b8;
+  /* Selection mark: leading bar on selected rows, and the name colour when
+     the cursor sits on a selected row (must contrast --bg-cursor-selected). */
+  --mark-selected: #e6db74;
+  --mark-selected-text: #f6efa6;
+  --text-cursor: #ffffff;
+  --bg-header-active: color-mix(in srgb, #66d9ef 10%, #1e1f1c);
   --bg-hover: color-mix(in srgb, #ffffff 6%, transparent);
   --bg-cursor-inactive: #3e3d32;
   --bg-input: #1e1f1c;
@@ -292,52 +341,74 @@
   --compare-only-right: #f92672;
 }
 
-/* Classic Norton skin — color only */
+/* Classic Norton skin — color only. Blue panels inside a cyan frame, cyan
+   file names, white folders, yellow for headings and selection, black-on-cyan
+   cursor and app bars. No stripes: the CGA palette has no in-between blue. */
 :root[data-theme='classic'] {
   --bg-primary: #0000aa;
   --bg-secondary: #0000aa;
   --bg-tertiary: #000088;
-  --bg-elevated: #0000cc;
+  --bg-elevated: #000088;
   --bg-panel: #0000aa;
-  --bg-header: #000088;
-  --bg-selected: #008888;
+  --bg-header: #0000aa;
+  --bg-header-active: #0000aa;
+  --bg-selected: #000077;
   --bg-cursor: #00aaaa;
-  --bg-hover: #000088;
-  --bg-cursor-inactive: #000088;
-  --bg-input: #000088;
+  --bg-cursor-row: #00aaaa;
+  --bg-cursor-selected: #55ffff;
+  /* Selection mark: leading bar on selected rows, and the name colour when
+     the cursor sits on a selected row (must contrast --bg-cursor-selected). */
+  --mark-selected: #ffff55;
+  --mark-selected-text: #aa0000;
+  --text-cursor: #000000;
+  --bg-hover: color-mix(in srgb, #55ffff 14%, transparent);
+  --bg-cursor-inactive: #000077;
+  --bg-input: #000077;
+  --bg-bar: #00aaaa;
+  --bg-bar-hover: color-mix(in srgb, #000000 18%, transparent);
+  --text-bar: #000000;
+  --text-bar-strong: #000000;
+  --bg-keycap: #000000;
+  --bg-keycap-hover: #000000;
+  --text-keycap: #ffffff;
 
-  --text-primary: #ffff55;
-  --text-secondary: #55ffff;
-  --text-muted: #aaaaaa;
+  --text-primary: #55ffff;
+  --text-secondary: #a8ffff;
+  --text-muted: #b4b4b4;
   --text-on-accent: #000000;
   --text-selected: #ffff55;
-  --text-error: #ff5555;
+  --text-error: #ff7777;
 
   --border-color: #55ffff;
-  --border-subtle: #000088;
+  --border-subtle: #00aaaa;
   --border-focus: #ffffff;
 
-  --tint-folder: #55ffff;
-  --tint-archive: #ff5555;
-  --tint-image: #ff55ff;
-  --tint-video: #ff55ff;
+  --tint-folder: #ffffff;
+  --tint-archive: #ff8888;
+  --tint-image: #ff88ff;
+  --tint-video: #ffaa55;
   --tint-audio: var(--tint-video);
   --tint-code: #55ff55;
-  --tint-document: #5555ff;
-  --tint-executable: #55ff55;
+  --tint-document: #ffff55;
+  --tint-executable: #aaffaa;
 
   --accent: #55ffff;
   --accent-hover: #ffffff;
-  --accent-soft: color-mix(in srgb, #55ffff 20%, transparent);
+  --accent-soft: color-mix(in srgb, #55ffff 30%, transparent);
   --danger: #ff5555;
   --success: #55ff55;
   --warning: #ffff55;
   --info: #55ffff;
   --compare-only-right: #ff55ff;
 
+  --row-stripe: transparent;
+  --overlay-bg: rgba(0, 0, 0, 0.55);
+
   --radius-xs: 0;
   --radius-sm: 0;
   --radius-md: 0;
+  --shadow-sm: none;
   --shadow-dropdown: none;
   --shadow-dialog: none;
+  --shadow-float: none;
 }

@@ -15,11 +15,11 @@ describe('update badge helpers', () => {
     expect(updateBadgeVisible('checking')).toBe(false)
   })
 
-  it('shows badge for available / downloading / ready / error', () => {
+  it('shows badge only when there is an update to install', () => {
     expect(updateBadgeVisible('available')).toBe(true)
     expect(updateBadgeVisible('downloading')).toBe(true)
     expect(updateBadgeVisible('ready')).toBe(true)
-    expect(updateBadgeVisible('error')).toBe(true)
+    expect(updateBadgeVisible('error')).toBe(false) // a failed check has nothing to install
   })
 
   it('titles explain click-to-install or restart', () => {

@@ -8,9 +8,109 @@ import {
 import { usePanelStore } from '../stores/panel-store'
 import { useSettingsStore } from '../stores/settings-store'
 import { friendlyFileError } from '../utils/error-messages'
+import { stripErrorPrefixes } from '../utils/friendly-error'
 import { isArchivePath, toArchivePathForInternalFile } from '../utils/archive-path'
 import { splitPathTail } from '../utils/entry-helpers'
+import { supportsTrash } from '../utils/trash'
 import { showToast } from '../components/layout/Toast'
+import type { OperationRequest } from '@shared/types'
+import {
+  ARCHIVE_PLUGIN_ID,
+  canonicalDirLocation,
+  joinLocation,
+  locationStyle,
+  relativeSegments,
+  splitArchiveId,
+  splitLocation
+} from '@shared/location-id'
+
+/**
+ * Enumerated item as the executor works with it: the store's FileItem plus
+ * what the plugin layer / validation attach.
+ */
+type WorkItem = FileItem & {
+  /** A symbolic link to copy / move as ONE link (never followed) — see local enumerate. */
+  isSymlink?: boolean
+  /** The scan could not read this item (or this folder's listing): it fails on its own. */
+  scanError?: string
+  /** Why this item cannot be placed at the destination; it is failed, not copied. */
+  destError?: string
+}
+
+const SAME_FILE_ERROR = 'Source and destination are the same file'
+
+/**
+ * One line a person can act on. IPC rejections arrive wrapped as
+ * "Error invoking remote method 'ops:enumerateFiles': Error: …" — that
+ * wrapper is never shown.
+ */
+function describeError(raw: string): string {
+  return friendlyFileError(stripErrorPrefixes(raw || '') || raw || '')
+}
+
+/** Words for an operation, by what the user asked for (pack / unpack run as a copy). */
+export function operationLabels(op: Pick<FileOperation, 'type' | 'kind'>): {
+  doing: string
+  done: string
+  noun: string
+} {
+  if (op.type === 'delete') return { doing: 'Deleting', done: 'Deleted', noun: 'Delete' }
+  if (op.type === 'move') return { doing: 'Moving', done: 'Moved', noun: 'Move' }
+  if (op.kind === 'pack') return { doing: 'Packing', done: 'Packed', noun: 'Pack' }
+  if (op.kind === 'unpack') return { doing: 'Unpacking', done: 'Unpacked', noun: 'Unpack' }
+  return { doing: 'Copying', done: 'Copied', noun: 'Copy' }
+}
+
+/**
+ * Completion toast text. Skipped files are never counted as done: "Skip All"
+ * on eight conflicts is "Nothing copied — 8 skipped", not "Copied 8 files".
+ */
+export function completionMessage(
+  labels: { done: string; noun: string },
+  doneCount: number,
+  skipped: number,
+  unit: 'file' | 'item' = 'file'
+): string {
+  const plural = (n: number): string => `${n} ${unit}${n === 1 ? '' : 's'}`
+  if (doneCount > 0) {
+    return `${labels.done} ${plural(doneCount)}${skipped > 0 ? `, ${skipped} skipped` : ''}`
+  }
+  if (skipped > 0) return `Nothing ${labels.done.toLowerCase()} — ${skipped} skipped`
+  return `${labels.noun} complete`
+}
+
+/**
+ * Total Commander unmarks what it has copied. Called after a copy / pack that
+ * finished with nothing failed or skipped: every panel whose selection holds
+ * one of the operation's sources is cleared.
+ */
+function clearSourceSelection(op: Pick<FileOperation, 'sourceEntries'>): void {
+  const ids = new Set(op.sourceEntries.map((e) => e.id))
+  const panels = usePanelStore.getState() as unknown as {
+    getActiveTab?: (p: 'left' | 'right') => { selectedEntryIds?: Set<string> } | undefined
+    clearSelection?: (p: 'left' | 'right') => void
+    deselectAll?: (p: 'left' | 'right') => void
+  }
+  for (const panelId of ['left', 'right'] as const) {
+    let selected: Set<string> | undefined
+    try {
+      selected = panels.getActiveTab?.(panelId)?.selectedEntryIds
+    } catch {
+      selected = undefined
+    }
+    if (!selected || selected.size === 0) continue
+    let hit = false
+    for (const id of selected) {
+      if (ids.has(id)) {
+        hit = true
+        break
+      }
+    }
+    if (!hit) continue
+    if (panels.clearSelection) panels.clearSelection(panelId)
+    else panels.deselectAll?.(panelId)
+  }
+}
 
 /**
  * Runs file operations end-to-end (enumerate → copy/move/delete per file →
@@ -288,13 +388,16 @@ function finishWithFailures(
   const failedCount = op.failures.length
 
   if (okCount === 0) {
-    // Nothing succeeded — a hard error with the friendliest headline.
-    const headline = friendlyFileError(op.failures[0]?.message || 'Operation failed')
+    // Nothing succeeded — a hard error with the friendliest headline. The
+    // count is what the user selected (3 items), not the number of files
+    // and folders found inside them.
+    const headline = describeError(op.failures[0]?.message || 'Operation failed')
+    const selectedCount = op.sourceEntries.length
     store().updateOperation(opId, {
       status: 'error',
       error:
-        failedCount > 1
-          ? `All ${failedCount} items failed. ${headline}`
+        selectedCount > 1
+          ? `All ${selectedCount} items failed. ${headline}`
           : headline
     })
     return
@@ -326,15 +429,23 @@ async function executeDelete(opId: string, op: ReturnType<typeof useOperationsSt
       failures: []
     })
 
+    // F8 sends local files to the trash; Shift+Delete (op.permanent) and
+    // plugins without a trash delete for good.
+    const toTrash = !op.permanent && supportsTrash(op.sourcePluginId)
     let failures: OperationFailure[] = []
     for (let i = 0; i < op.sourceEntries.length; i++) {
       if (isCancelled(opId)) break
       const entry = op.sourceEntries[i]
-      store().updateOperation(opId, { currentFile: entry.name, processedFiles: i })
+      store().updateOperation(opId, {
+        currentFile: entry.name,
+        processedFiles: i,
+        currentFileNumber: i + 1
+      })
       try {
         const result = await window.api.plugins.executeOperation(op.sourcePluginId, {
           op: 'delete',
-          entries: [entry]
+          entries: [entry],
+          ...(toTrash ? { toTrash: true } : {})
         })
         if (!result.success) {
           // Keep going — one locked file must not strand the rest (same
@@ -358,26 +469,79 @@ async function executeDelete(opId: string, op: ReturnType<typeof useOperationsSt
     if (!final || isCancelled(opId)) return
     const okCount = op.sourceEntries.length - failures.length
     if (failures.length > 0) {
-      finishWithFailures(opId, okCount, 'Deleted')
+      finishWithFailures(opId, okCount, toTrash ? 'Trashed' : 'Deleted')
       return
     }
-    store().updateOperation(opId, { status: 'done' })
-    const count = final.processedFiles || final.totalFiles || op.sourceEntries.length
-    showToast(`Deleted ${count} item${count === 1 ? '' : 's'}`, { variant: 'success', duration: 3500 })
+    store().updateOperation(opId, { status: 'done', processedFiles: okCount })
+    // Every selected item was deleted (failures returned above).
+    const count = okCount
+    const what = `${count} item${count === 1 ? '' : 's'}`
+    showToast(toTrash ? `Moved ${what} to the trash` : `Deleted ${what}`, {
+      variant: 'success',
+      duration: 3500
+    })
     store().removeOperation(opId)
   } catch (err) {
     // Top-level safety net for delete
     const current = store().operations.find((o) => o.id === opId)
     if (current && current.status !== 'error' && current.status !== 'cancelled') {
-      store().updateOperation(opId, { status: 'error', error: friendlyFileError(String(err)) })
+      store().updateOperation(opId, { status: 'error', error: describeError(String(err)) })
     }
   }
 }
 
-function splitDestPathForCopy(destPath: string, relativePath: string): {
+/** True when `child` lies strictly inside directory `dir` (any separator). */
+export function isInsideDir(child: string, dir: string): boolean {
+  if (!child.startsWith(dir) || child.length <= dir.length) return false
+  const last = dir[dir.length - 1]
+  if (last === '/' || last === '\\' || last === ':') return true
+  const next = child[dir.length]
+  return next === '/' || next === '\\'
+}
+
+/**
+ * Source directories that are safe to remove after a move: every enumerated
+ * file under them was moved. Returned deepest-first.
+ */
+export function movableSourceDirs(
+  fileList: FileItem[],
+  movedSources: Set<string>,
+  keptDirs: ReadonlySet<string> = new Set()
+): FileItem[] {
+  const leftBehind = fileList.filter((f) => !f.isDirectory && !movedSources.has(f.sourcePath))
+  const kept = [...keptDirs]
+  return fileList
+    .filter((f) => f.isDirectory)
+    .filter((dir) => !leftBehind.some((f) => isInsideDir(f.sourcePath, dir.sourcePath)))
+    // `keptDirs`: source directories whose destination counterpart could not
+    // be created (or IS the source). They, and every ancestor, stay.
+    .filter(
+      (dir) => !kept.some((k) => k === dir.sourcePath || isInsideDir(k, dir.sourcePath))
+    )
+    .reverse()
+}
+
+/**
+ * Split a destination entry id into (directory id, file name) for the
+ * destination plugin's writeFromStream.
+ *
+ * The split depends on WHICH plugin owns the destination, never on whether
+ * the id happens to contain `::` — sftp (`user@host:22::/dir/a.txt`) and s3
+ * (`conn::pre/fix/a.txt`) ids contain it too and are not archives.
+ */
+export function splitDestPathForCopy(
+  destPath: string,
+  relativePath: string,
+  destPluginId?: string
+): {
   destDir: string
   destFileName: string
 } {
+  if (destPluginId && locationStyle(destPluginId)) {
+    const { parent, name } = splitLocation(destPluginId, destPath)
+    return { destDir: parent || destPath, destFileName: name || relativePath }
+  }
+  // Unknown (third-party) plugin: keep the historical heuristic.
   if (isArchivePath(destPath)) {
     const parts = toArchivePathForInternalFile(destPath)
     return {
@@ -389,20 +553,61 @@ function splitDestPathForCopy(destPath: string, relativePath: string): {
   return { destDir: parent || destPath, destFileName: name || relativePath }
 }
 
+/**
+ * Destination ids for an enumerated list, rebuilt from each item's
+ * relativePath with the DESTINATION plugin's id grammar. A source plugin's
+ * enumerateFiles is only handed a directory string — it cannot know whether
+ * that directory is an S3 prefix (needs a trailing `/`), an sftp path, or a
+ * Windows folder — so the ids it fabricates are not trusted for built-ins.
+ */
+export function rebaseDestPaths(
+  fileList: FileItem[],
+  destPluginId: string,
+  destLocationId: string
+): FileItem[] {
+  const builtIn = !!locationStyle(destPluginId)
+  return fileList.map((item): WorkItem => {
+    // A relative path that would escape the destination (`..`), or a name the
+    // destination cannot represent, fails THAT item — it is never silently
+    // restructured, and it never aborts the rest of the operation.
+    try {
+      relativeSegments(item.relativePath)
+      if (!builtIn) {
+        if (!item.destPath) throw new Error(`"${item.relativePath}" cannot be placed at the destination`)
+        return item
+      }
+      return {
+        ...item,
+        destPath: joinLocation(destPluginId, destLocationId, item.relativePath, item.isDirectory)
+      }
+    } catch (err) {
+      return { ...item, destError: err instanceof Error ? err.message : String(err) }
+    }
+  })
+}
+
+/** Sibling id of `destPath` named `newName`, in the destination plugin's grammar. */
+function renameDestTail(destPath: string, newName: string, destPluginId?: string): string {
+  if (destPluginId && locationStyle(destPluginId)) {
+    const { parent } = splitLocation(destPluginId, destPath)
+    return joinLocation(destPluginId, parent, newName)
+  }
+  const { parent } = splitPathTail(destPath)
+  return parent ? joinLocalPath(parent, newName) : newName
+}
+
 /** True when every source is an archive root (path::) — Alt+F9 unpack style. */
 function isWholeArchiveSource(entries: { id: string }[]): boolean {
+  // Split with the shared codec: a remote (`sftp:conn::/x.zip::`) or nested
+  // archive ref contains `::` before the archive boundary.
   return (
     entries.length > 0 &&
-    entries.every((e) => {
-      const sep = e.id.indexOf('::')
-      return sep >= 0 && e.id.slice(sep + 2) === ''
-    })
+    entries.every((e) => e.id.endsWith('::') && splitArchiveId(e.id)[1] === '')
   )
 }
 
 function archivePathFromRootId(id: string): string {
-  const sep = id.indexOf('::')
-  return sep >= 0 ? id.slice(0, sep) : id
+  return id.endsWith('::') ? splitArchiveId(id)[0] : id
 }
 
 /**
@@ -511,7 +716,7 @@ async function tryBulkArchiveExtract(
         recordFailure(opId, [], entry.name, rawMessage)
         store().updateOperation(opId, {
           status: 'error',
-          error: friendlyFileError(rawMessage)
+          error: describeError(rawMessage)
         })
         return true
       }
@@ -530,7 +735,7 @@ async function tryBulkArchiveExtract(
   } catch (err) {
     store().updateOperation(opId, {
       status: 'error',
-      error: friendlyFileError(String(err))
+      error: describeError(String(err))
     })
     return true
   }
@@ -545,14 +750,10 @@ async function tryBulkArchiveExtract(
       processedFiles: totalFiles,
       processedBytes: totalBytes
     })
-    if (totalFiles > 0) {
-      showToast(`Extracted ${totalFiles} file${totalFiles === 1 ? '' : 's'}`, {
-        variant: 'success',
-        duration: 3500
-      })
-    } else {
-      showToast('Extract complete', { variant: 'success', duration: 3500 })
-    }
+    showToast(completionMessage(operationLabels({ type: 'copy', kind: 'unpack' }), totalFiles, 0), {
+      variant: 'success',
+      duration: 3500
+    })
   }
   if (finalOp && (finalOp.status === 'done' || finalOp.status === 'running')) {
     store().removeOperation(opId)
@@ -572,14 +773,14 @@ function joinLocalPath(parent: string, name: string): string {
  */
 export function applyDestinationFileName(
   fileList: FileItem[],
-  destinationFileName: string | undefined
+  destinationFileName: string | undefined,
+  destPluginId?: string
 ): FileItem[] {
   if (!destinationFileName) return fileList
   const idx = fileList.findIndex((f) => !f.isDirectory)
   if (idx < 0) return fileList
   const item = fileList[idx]
-  const { parent } = splitPathTail(item.destPath)
-  const newDest = parent ? joinLocalPath(parent, destinationFileName) : destinationFileName
+  const newDest = renameDestTail(item.destPath, destinationFileName, destPluginId)
   const next = fileList.slice()
   next[idx] = {
     ...item,
@@ -606,6 +807,20 @@ async function tryLocalFsRenameMove(
 
   const store = () => useOperationsStore.getState()
   const entries = op.sourceEntries
+
+  // A folder landing on an existing folder must MERGE, not replace it — a bare
+  // rename would need the destination deleted first, losing whatever only
+  // lives there. Hand those moves to the per-file path, which merges.
+  for (const entry of entries) {
+    if (!entry.isContainer) continue
+    const name = op.destinationFileName && entries.length === 1 ? op.destinationFileName : entry.name
+    const clash = await window.api.plugins.exists(
+      'local-filesystem',
+      joinLocalPath(op.destinationLocationId, name)
+    )
+    if (clash) return false
+  }
+
   const totalBytes = entries.reduce((s, e) => s + Math.max(0, e.size || 0), 0)
 
   store().updateOperation(opId, {
@@ -622,6 +837,8 @@ async function tryLocalFsRenameMove(
 
   let processedFiles = 0
   let processedBytes = 0
+  let skipped = 0
+  let fileNumber = 0
   let failures: OperationFailure[] = []
 
   for (const entry of entries) {
@@ -633,22 +850,27 @@ async function tryLocalFsRenameMove(
     let destName =
       op.destinationFileName && entries.length === 1 ? op.destinationFileName : entry.name
     let destPath = joinLocalPath(op.destinationLocationId, destName)
+    // Set only once the user (or the overwrite policy) agreed to replace the
+    // existing destination: the plugin refuses to rename onto a taken name
+    // without it.
+    let overwrite = false
+    fileNumber++
     store().updateOperation(opId, {
       currentFile: destName,
+      currentFileNumber: fileNumber,
       currentFileSize: Math.max(0, entry.size || 0),
       currentFileCopied: 0
     })
 
     try {
       const exists = await window.api.plugins.exists(op.destinationPluginId || 'local-filesystem', destPath)
-      let renameDecision = false
       if (exists) {
         const policy: OverwritePolicy = effectiveOverwritePolicy(opId)
 
         if (policy === 'skip-all') {
-          processedFiles++
-          processedBytes += Math.max(0, entry.size || 0)
-          store().updateOperation(opId, { processedFiles, processedBytes, currentFileCopied: 0 })
+          // A skipped item was not moved: it must not count as "Moved".
+          skipped++
+          store().updateOperation(opId, { currentFileCopied: 0 })
           continue
         }
         if (policy === 'ask') {
@@ -676,48 +898,18 @@ async function tryLocalFsRenameMove(
               destName = newName
               destPath = joinLocalPath(op.destinationLocationId, newName)
               store().updateOperation(opId, { currentFile: newName })
-              renameDecision = true
             }
           } else if (decision === 'skip') {
-            processedFiles++
-            processedBytes += Math.max(0, entry.size || 0)
-            store().updateOperation(opId, { processedFiles, processedBytes, currentFileCopied: 0 })
+            skipped++
+            store().updateOperation(opId, { currentFileCopied: 0 })
             continue
+          } else {
+            // overwrite: the rename below replaces the existing file
+            // atomically, so the old destination survives if the move fails.
+            overwrite = true
           }
-          // overwrite: remove existing dest so rename can take its place
-          if (!renameDecision) {
-            await window.api.plugins.executeOperation('local-filesystem', {
-              op: 'delete',
-              entries: [{
-                id: destPath,
-                name: destName,
-                isContainer: entry.isContainer,
-                size: destInfo?.size || 0,
-                modifiedAt: 0,
-                mimeType: '',
-                iconHint: entry.isContainer ? 'folder' : 'file',
-                meta: {},
-                attributes: { readonly: false, hidden: false, symlink: false }
-              }]
-            })
-          }
-        }
-        // overwrite-all: remove dest then rename
-        if (policy === 'overwrite-all' && !renameDecision) {
-          await window.api.plugins.executeOperation('local-filesystem', {
-            op: 'delete',
-            entries: [{
-              id: destPath,
-              name: destName,
-              isContainer: entry.isContainer,
-              size: 0,
-              modifiedAt: 0,
-              mimeType: '',
-              iconHint: entry.isContainer ? 'folder' : 'file',
-              meta: {},
-              attributes: { readonly: false, hidden: false, symlink: false }
-            }]
-          })
+        } else {
+          overwrite = true // overwrite-all
         }
       }
 
@@ -729,29 +921,24 @@ async function tryLocalFsRenameMove(
         const ren = await window.api.plugins.executeOperation(op.sourcePluginId, {
           op: 'rename',
           entry,
-          newName: destBase || entry.name
-        })
+          newName: destBase || entry.name,
+          ...(overwrite ? { overwrite: true } : {})
+        } as OperationRequest)
         result = { success: ren.success, error: ren.errors?.[0]?.message }
       } else {
+        // One step, straight to the final name. (Move-then-rename went through
+        // `<dest>/<source name>` and replaced an unrelated file of that name.)
         const mov = await window.api.plugins.executeOperation(op.sourcePluginId, {
           op: 'move',
           sourceEntries: [entry],
           destinationLocationId: destParent || op.destinationLocationId,
-          destinationPluginId: op.destinationPluginId
-        })
-        if (!mov.success) {
-          result = { success: false, error: mov.errors?.[0]?.message || 'Move failed' }
-        } else if (destBase && destBase !== entry.name) {
-          const movedId = joinLocalPath(destParent || op.destinationLocationId, entry.name)
-          const ren = await window.api.plugins.executeOperation(op.sourcePluginId, {
-            op: 'rename',
-            entry: { ...entry, id: movedId, name: entry.name },
-            newName: destBase
-          })
-          result = { success: ren.success, error: ren.errors?.[0]?.message }
-        } else {
-          result = { success: true }
-        }
+          destinationPluginId: op.destinationPluginId,
+          ...(destBase && destBase !== entry.name ? { destinationName: destBase } : {}),
+          ...(overwrite ? { overwrite: true } : {})
+        } as OperationRequest)
+        result = mov.success
+          ? { success: true }
+          : { success: false, error: mov.errors?.[0]?.message || 'Move failed' }
       }
       if (!result.success) {
         // Keep going — collect and continue like every other path.
@@ -790,8 +977,10 @@ async function tryLocalFsRenameMove(
       processedFiles,
       processedBytes
     })
-    const n = processedFiles
-    showToast(`Moved ${n} item${n === 1 ? '' : 's'}`, { variant: 'success', duration: 3500 })
+    showToast(completionMessage(operationLabels(op), processedFiles, skipped, 'item'), {
+      variant: processedFiles > 0 ? 'success' : 'info',
+      duration: 3500
+    })
     store().removeOperation(opId)
   }
   return true
@@ -809,23 +998,30 @@ async function executeCopyOrMove(opId: string, op: ReturnType<typeof useOperatio
     store().updateOperation(opId, { status: 'enumerating', currentFile: 'Scanning files...' })
 
     const sourcePaths = op.sourceEntries.map((e) => e.id)
+    // Destination directory in the destination plugin's own id grammar
+    // (S3 prefix with trailing `/`, absolute sftp path, `C:\` not `C:`).
+    const destRoot = canonicalDirLocation(op.destinationPluginId, op.destinationLocationId)
     let fileList: FileItem[]
     try {
+      // The source plugin is told this is a move: a move deletes what it
+      // enumerates, so it must not descend into directory symlinks.
       fileList = await window.api.util.enumerateFiles(
         op.sourcePluginId,
         sourcePaths,
-        op.destinationLocationId
+        destRoot,
+        { operation: op.type === 'move' ? 'move' : 'copy', destinationPluginId: op.destinationPluginId }
       )
     } catch (err) {
       store().updateOperation(opId, {
         status: 'error',
-        error: `Failed to scan files: ${friendlyFileError(String(err))}`
+        error: `Failed to scan files: ${describeError(String(err))}`
       })
       return
     }
 
     // Single-file rename-on-copy/move from confirm dialog
-    fileList = applyDestinationFileName(fileList, op.destinationFileName)
+    fileList = rebaseDestPaths(fileList, op.destinationPluginId, destRoot)
+    fileList = applyDestinationFileName(fileList, op.destinationFileName, op.destinationPluginId)
 
     if (isCancelled(opId)) {
       // Explicitly mark as cancelled so UI and queue treat it as terminal
@@ -856,29 +1052,147 @@ async function executeCopyOrMove(opId: string, op: ReturnType<typeof useOperatio
     let processedFiles = 0
     let processedBytes = 0
     let failures: OperationFailure[] = []
+    // Source files that really left the source (copied AND deleted). A source
+    // directory is only removed once every file under it is in this set.
+    const movedSources = new Set<string>()
+    // Source directories that must survive a move: their destination folder
+    // could not be created, or turned out to be the source folder itself.
+    const keptDirs = new Set<string>()
+    const samePlugin = op.sourcePluginId === op.destinationPluginId
+    // Files the user (or a Skip All policy) chose not to transfer.
+    let skippedFiles = 0
+    let fileNumber = 0
 
     for (let i = 0; i < fileList.length; i++) {
       if (isCancelled(opId)) break
-      const item = fileList[i]
+      const item: WorkItem = fileList[i]
 
+      if (!item.isDirectory) fileNumber++
       store().updateOperation(opId, {
         currentFile: item.relativePath,
         currentFileIndex: i,
+        currentFileNumber: fileNumber,
         currentFileSize: item.size,
         currentFileCopied: 0
       })
 
       const failuresBefore = failures.length
       try {
-        if (item.isDirectory) {
-          // Archives create directories implicitly when files are written into them.
-          if (!isArchivePath(item.destPath)) {
-            const { parent, name } = splitPathTail(item.destPath)
-            await window.api.plugins.executeOperation(op.destinationPluginId, {
-              op: 'createDirectory',
-              parentLocationId: parent || item.destPath,
-              name
+        if (item.scanError) {
+          // Unreadable during the scan. A folder is still created (what could
+          // be read inside it follows), but it is never removed by a move.
+          failures = recordFailure(opId, failures, item.relativePath, item.scanError)
+          if (item.isDirectory) keptDirs.add(item.sourcePath)
+        }
+        if (item.scanError && !item.isDirectory) {
+          // reported above; nothing to transfer
+        } else if (item.destError) {
+          // Unplaceable name / path (see rebaseDestPaths): fail it, keep the source.
+          if (item.isDirectory) keptDirs.add(item.sourcePath)
+          failures = recordFailure(opId, failures, item.relativePath, item.destError)
+        } else if (item.isSymlink) {
+          // A symbolic link. It is copied / relocated AS a link — never
+          // followed, so its target is neither duplicated nor emptied.
+          const { destDir, destFileName } = splitDestPathForCopy(
+            item.destPath,
+            item.relativePath,
+            op.destinationPluginId
+          )
+          const verb = op.type === 'move' ? 'moved' : 'copied'
+          let linkError: string | null = null
+          if (op.sourcePluginId !== 'local-filesystem' || op.destinationPluginId !== 'local-filesystem') {
+            linkError = `Symbolic link was not ${verb}: the destination cannot hold links (its target was left untouched)`
+          } else if (await window.api.plugins.exists(op.destinationPluginId, item.destPath)) {
+            linkError = `Symbolic link was not ${verb}: the destination already exists`
+          } else if (op.type !== 'move') {
+            const copied = await window.api.plugins.executeOperation(op.sourcePluginId, {
+              op: 'copy',
+              sourceEntries: [{
+                id: item.sourcePath,
+                name: destFileName,
+                isContainer: false,
+                size: 0,
+                modifiedAt: 0,
+                mimeType: '',
+                iconHint: 'file',
+                meta: {},
+                attributes: { readonly: false, hidden: false, symlink: true }
+              }],
+              destinationLocationId: destDir,
+              destinationPluginId: op.destinationPluginId
             })
+            if (copied?.success === false) {
+              linkError = `Symbolic link was not copied: ${copied.errors?.[0]?.message || 'copy failed'}`
+            }
+          } else {
+            const moved = await window.api.plugins.executeOperation(op.sourcePluginId, {
+              op: 'move',
+              sourceEntries: [{
+                id: item.sourcePath,
+                name: destFileName,
+                isContainer: false,
+                size: 0,
+                modifiedAt: 0,
+                mimeType: '',
+                iconHint: 'file',
+                meta: {},
+                attributes: { readonly: false, hidden: false, symlink: true }
+              }],
+              destinationLocationId: destDir,
+              destinationPluginId: op.destinationPluginId
+            })
+            if (moved?.success === false) {
+              linkError = `Symbolic link was not moved: ${moved.errors?.[0]?.message || 'move failed'}`
+            }
+          }
+          if (linkError) {
+            failures = recordFailure(opId, failures, item.relativePath, linkError)
+          } else {
+            movedSources.add(item.sourcePath)
+          }
+        } else if (item.isDirectory) {
+          // Archives create directories implicitly when files are written into
+          // them. Decided by the destination PLUGIN: sftp / s3 ids also contain
+          // `::` and do need their directories created.
+          const destIsArchive = locationStyle(op.destinationPluginId)
+            ? op.destinationPluginId === ARCHIVE_PLUGIN_ID
+            : isArchivePath(item.destPath)
+          if (!destIsArchive) {
+            const { destDir: parent, destFileName: name } = splitDestPathForCopy(
+              item.destPath,
+              '',
+              op.destinationPluginId
+            )
+            if (name) {
+              const made = await window.api.plugins.executeOperation(op.destinationPluginId, {
+                op: 'createDirectory',
+                parentLocationId: parent,
+                name
+              })
+              if (made?.success === false) {
+                // No destination folder → nothing may be removed at the source.
+                keptDirs.add(item.sourcePath)
+                failures = recordFailure(
+                  opId,
+                  failures,
+                  item.relativePath,
+                  `Could not create the destination folder: ${made.errors?.[0]?.message || 'createDirectory failed'}`
+                )
+              } else if (op.type === 'move' && samePlugin) {
+                // The "destination" folder may be the source folder itself,
+                // reached through an alias (symlinked parent, case-insensitive
+                // volume). Its files fail one by one in the copy step; this
+                // keeps the (possibly empty) folder from being removed.
+                const [src, dst] = await Promise.all([
+                  window.api.plugins.statEntry(op.sourcePluginId, item.sourcePath),
+                  window.api.plugins.statEntry(op.destinationPluginId, item.destPath)
+                ])
+                if (src?.fileId && src.fileId === dst?.fileId) {
+                  keptDirs.add(item.sourcePath)
+                  failures = recordFailure(opId, failures, item.relativePath, SAME_FILE_ERROR)
+                }
+              }
+            }
           }
         } else {
           // Overwrite check (only meaningful for local-filesystem destinations).
@@ -890,6 +1204,7 @@ async function executeCopyOrMove(opId: string, op: ReturnType<typeof useOperatio
             const policy: OverwritePolicy = effectiveOverwritePolicy(opId)
 
             if (policy === 'skip-all') {
+              skippedFiles++
               processedBytes += item.size
               store().updateOperation(opId, { processedBytes })
               continue
@@ -914,12 +1229,12 @@ async function executeCopyOrMove(opId: string, op: ReturnType<typeof useOperatio
                 // Write this file under a new name instead of overwriting (F-13).
                 const newName = consumeOverwriteRenameValue()
                 if (newName) {
-                  const { parent } = splitPathTail(item.destPath)
-                  item.destPath = parent ? joinLocalPath(parent, newName) : newName
+                  item.destPath = renameDestTail(item.destPath, newName, op.destinationPluginId)
                   item.relativePath = newName
                   store().updateOperation(opId, { currentFile: newName })
                 }
               } else if (decision === 'skip') {
+                skippedFiles++
                 processedBytes += item.size
                 store().updateOperation(opId, { processedBytes })
                 continue
@@ -945,7 +1260,11 @@ async function executeCopyOrMove(opId: string, op: ReturnType<typeof useOperatio
             })
           })
 
-          const { destDir, destFileName } = splitDestPathForCopy(item.destPath, item.relativePath)
+          const { destDir, destFileName } = splitDestPathForCopy(
+            item.destPath,
+            item.relativePath,
+            op.destinationPluginId
+          )
 
           const transferId = newTransferId()
           currentTransferId = transferId
@@ -1010,7 +1329,7 @@ async function executeCopyOrMove(opId: string, op: ReturnType<typeof useOperatio
 
           if (op.type === 'move' && result.success) {
             // Source plugin deletes its own entry.
-            await window.api.plugins.executeOperation(op.sourcePluginId, {
+            const removed = await window.api.plugins.executeOperation(op.sourcePluginId, {
               op: 'delete',
               entries: [{
                 id: item.sourcePath,
@@ -1024,6 +1343,18 @@ async function executeCopyOrMove(opId: string, op: ReturnType<typeof useOperatio
                 attributes: { readonly: false, hidden: false, symlink: false }
               }]
             })
+            if (removed?.success !== false) {
+              movedSources.add(item.sourcePath)
+            } else {
+              // The copy landed but the original is still there — say so,
+              // rather than reporting a clean move.
+              failures = recordFailure(
+                opId,
+                failures,
+                item.relativePath,
+                `Copied, but the original could not be removed: ${removed.errors?.[0]?.message || 'delete failed'}`
+              )
+            }
           }
         }
       } catch (err) {
@@ -1047,14 +1378,18 @@ async function executeCopyOrMove(opId: string, op: ReturnType<typeof useOperatio
       })
     }
 
-    // For move, delete source directories after all files are moved.
+    // For move, delete source directories — but only those whose every file
+    // was moved. A skipped, failed or never-reached file keeps its folder
+    // (and all ancestors) in place; `onlyIfEmpty` makes plugins that support
+    // it refuse to remove a folder that still holds anything.
     if (op.type === 'move' && !isCancelled(opId)) {
-      const dirs = fileList.filter((f) => f.isDirectory).reverse()
+      const dirs = movableSourceDirs(fileList, movedSources, keptDirs)
       for (const dir of dirs) {
         if (isCancelled(opId)) break
         try {
-          await window.api.plugins.executeOperation(op.sourcePluginId, {
+          const removed = await window.api.plugins.executeOperation(op.sourcePluginId, {
             op: 'delete',
+            onlyIfEmpty: true,
             entries: [{
               id: dir.sourcePath,
               name: dir.relativePath,
@@ -1067,7 +1402,24 @@ async function executeCopyOrMove(opId: string, op: ReturnType<typeof useOperatio
               attributes: { readonly: false, hidden: false, symlink: false }
             }]
           })
-        } catch { /* ignore errors deleting source dirs */ }
+          if (removed?.success === false) {
+            // Content is at the destination; the leftover folder is reported
+            // rather than passed off as a clean move.
+            failures = recordFailure(
+              opId,
+              failures,
+              dir.relativePath,
+              `Moved, but the source folder could not be removed: ${removed.errors?.[0]?.message || 'delete failed'}`
+            )
+          }
+        } catch (err) {
+          failures = recordFailure(
+            opId,
+            failures,
+            dir.relativePath,
+            `Moved, but the source folder could not be removed: ${String(err)}`
+          )
+        }
       }
     }
 
@@ -1081,22 +1433,22 @@ async function executeCopyOrMove(opId: string, op: ReturnType<typeof useOperatio
     }
     const afterCancel = store().operations.find((o) => o.id === opId)
     if (afterCancel && afterCancel.status !== 'error' && afterCancel.status !== 'cancelled') {
-      const verb = op.type === 'move' ? 'Moved' : 'Copied'
+      const labels = operationLabels(op)
       // Failures collected along the way get their summary + per-file list now.
       if (failures.length > 0) {
-        finishWithFailures(opId, afterCancel.processedFiles, verb)
+        finishWithFailures(opId, afterCancel.processedFiles, labels.done)
         return
       }
       store().updateOperation(opId, { status: 'done' })
-      const count = afterCancel.processedFiles || afterCancel.totalFiles || 0
-      if (count > 0) {
-        showToast(`${verb} ${count} file${count === 1 ? '' : 's'}`, {
-          variant: 'success',
-          duration: 3500
-        })
-      } else {
-        showToast(`${verb} complete`, { variant: 'success', duration: 3500 })
-      }
+      // Only what was really transferred counts (never the enumerated total:
+      // "Skip All" used to report every skipped file as copied).
+      const count = processedFiles
+      showToast(completionMessage(labels, count, skippedFiles), {
+        variant: count > 0 || skippedFiles === 0 ? 'success' : 'info',
+        duration: 3500
+      })
+      // Copied / packed without a miss: unmark the sources, like TC does.
+      if (op.type === 'copy' && skippedFiles === 0) clearSourceSelection(op)
     }
     // Success: auto-dismiss. Errors and cancels are left for user to review/dismiss.
     const terminal = store().operations.find((o) => o.id === opId)
@@ -1109,7 +1461,7 @@ async function executeCopyOrMove(opId: string, op: ReturnType<typeof useOperatio
     if (current && current.status !== 'error' && current.status !== 'cancelled') {
       store().updateOperation(opId, {
         status: 'error',
-        error: `Operation failed: ${friendlyFileError(String(err))}`
+        error: `Operation failed: ${describeError(String(err))}`
       })
     }
   } finally {
@@ -1134,7 +1486,7 @@ export async function executeOperation(opId: string): Promise<void> {
     if (current && current.status !== 'error' && current.status !== 'cancelled' && current.status !== 'done') {
       store.updateOperation(opId, {
         status: 'error',
-        error: `Operation failed: ${friendlyFileError(String(err))}`
+        error: `Operation failed: ${describeError(String(err))}`
       })
     }
   }
