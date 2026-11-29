@@ -211,11 +211,11 @@ describe('migrateBindings', () => {
   it('adds commands a saved list has never heard of, without stealing a reused chord', () => {
     const saved = [
       { key: 'F5', action: 'copy' },
-      { key: 'Enter', ctrl: true, action: 'rename' }, // dropped: Ctrl+Enter feeds the command line now
+      { key: 'Enter', ctrl: true, action: 'rename' }, // replaced: Ctrl+Enter feeds the command line now
       { key: 's', ctrl: true, action: 'copy' } // user gave Ctrl+S to copy
     ]
     const out = migrateBindings(saved)
-    expect(out.find((b) => b.key === 'Enter' && b.ctrl)).toBeUndefined()
+    expect(out.filter((b) => b.key === 'Enter' && b.ctrl && !b.shift).map((b) => b.action)).toEqual(['cmdlinePasteName'])
     expect(out.some((b) => b.action === 'historyBack')).toBe(true)
     expect(out.filter((b) => b.key === 's' && b.ctrl).map((b) => b.action)).toEqual(['copy'])
   })

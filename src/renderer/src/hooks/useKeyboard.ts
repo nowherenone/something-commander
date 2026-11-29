@@ -12,7 +12,7 @@ import { isListOnlyCommand, isRemappable, isReservedChord } from '../commands/ca
 import { useOverlayStore } from '../stores/overlay-store'
 import { useSettingsStore } from '../stores/settings-store'
 import { dispatchCommand } from '../commands/registry'
-import { insertIntoCommandLine, typeIntoCommandLine } from '../stores/command-line-store'
+import { isTypeToCmdlineKey, typeIntoCommandLine } from '../commands/cmdline-commands'
 import { openQuickFilter } from '../commands/panel-commands'
 
 /**
@@ -159,10 +159,14 @@ export function useKeyboard(actions: KeyboardNavActions = {}): void {
         }
       }
 
-      // Don't handle keyboard when another input is focused.
+      // Don't handle keyboard when another input is focused. The event target
+      // is checked too: a key that started in an input (e.g. Enter in the
+      // command line) must never reach the panel even if focus moved meanwhile.
       if (
         document.activeElement instanceof HTMLInputElement ||
-        document.activeElement instanceof HTMLTextAreaElement
+        document.activeElement instanceof HTMLTextAreaElement ||
+        e.target instanceof HTMLInputElement ||
+        e.target instanceof HTMLTextAreaElement
       ) {
         // The command line is the exception: like Total Commander's, it never
         // takes the function keys or paging away from the panels — F5 still
@@ -170,7 +174,7 @@ export function useKeyboard(actions: KeyboardNavActions = {}): void {
         // The quick filter gets the same treatment, and so do shortcut chords
         // (Alt+Left, Ctrl+U, Ctrl+Tab…): one stray letter in the command
         // line must not switch the keyboard off.
-        const el = document.activeElement
+        const el = document.activeElement as HTMLElement
         const panelInput =
           el.dataset.commandLine !== undefined || el.dataset.quickFilter !== undefined
         if (!(panelInput && passesToPanel(e))) {
@@ -361,9 +365,16 @@ export function useKeyboard(actions: KeyboardNavActions = {}): void {
         // falls through
         case 'Enter': {
           e.preventDefault()
-          if (e.ctrlKey && e.key === 'Enter') {
-            // Ctrl+Enter / Ctrl+Shift+Enter: file name / full path → command line.
-            insertIntoCommandLine(e.shiftKey ? 'path' : 'name')
+          if (e.ctrlKey) {
+            // Ctrl(+Shift)+Enter: paste name/path into the command line (remappable).
+            const ctrlAction = useKeybindingsStore.getState().matchAction(e)
+            if (ctrlAction) dispatchCommand(ctrlAction)
+            return
+          }
+          if (e.altKey) {
+            // Alt+Enter = Properties (classic shortcut), remappable via keybindings.
+            const altAction = useKeybindingsStore.getState().matchAction(e)
+            if (altAction) dispatchCommand(altAction)
             return
           }
           const offset = parentOffset(tab)
@@ -441,26 +452,22 @@ export function useKeyboard(actions: KeyboardNavActions = {}): void {
         return
       }
 
-      // Nothing claimed the key. With no dialog in the way, the command line
-      // takes it: Ctrl+P inserts the panel's path, and any printable key
-      // starts a command right from the file list.
+      // Nothing claimed the key. With no dialog or menu in the way:
+      // Ctrl+Alt+letter starts a quick filter with that letter, and any
+      // unbound printable key starts a command in the command line.
       if (inMenu) return
-      if (e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey && e.key.toLowerCase() === 'p') {
-        e.preventDefault()
-        insertIntoCommandLine('dir')
-        return
-      }
       const altGr = e.getModifierState?.('AltGraph') === true
-      // Ctrl+Alt+letter: quick search — open the filter starting with it.
       if (e.ctrlKey && e.altKey && !altGr && !e.metaKey && /^[\p{L}\p{N}]$/u.test(e.key)) {
         e.preventDefault()
         openQuickFilter(e.key)
         return
       }
-      const plain = (!e.ctrlKey && !e.altKey) || altGr
-      if (e.key.length === 1 && plain && !e.metaKey && !e.isComposing) {
-        e.preventDefault()
+      if (
+        useOverlayStore.getState().overlays.length === 0 &&
+        isTypeToCmdlineKey(e) &&
         typeIntoCommandLine(e.key)
+      ) {
+        e.preventDefault()
       }
     }
 

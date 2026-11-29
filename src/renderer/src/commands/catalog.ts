@@ -26,6 +26,7 @@ export const COMMANDS: ReadonlyArray<CommandInfo> = [
   { id: 'pack', label: 'Pack into archive…', group: 'File' },
   { id: 'unpack', label: 'Unpack archive…', group: 'File' },
   { id: 'copyNames', label: 'Copy names to clipboard', group: 'File' },
+  { id: 'properties', label: 'Properties', group: 'File' },
   { id: 'quit', label: 'Quit', group: 'File' },
 
   { id: 'historyBack', label: 'Back', group: 'Navigate' },
@@ -63,6 +64,11 @@ export const COMMANDS: ReadonlyArray<CommandInfo> = [
   { id: 'viewInfo', label: 'Info view', group: 'View' },
   { id: 'viewQuickview', label: 'Quick view', group: 'View' },
   { id: 'toggleCommandLine', label: 'Show / hide command line', group: 'View' },
+  { id: 'focusCommandLine', label: 'Focus command line', group: 'Command line' },
+  { id: 'cmdlinePasteName', label: 'Paste name into command line', group: 'Command line' },
+  { id: 'cmdlinePastePath', label: 'Paste full path into command line', group: 'Command line' },
+  { id: 'cmdlinePasteDir', label: 'Paste current folder into command line', group: 'Command line' },
+  { id: 'cmdlineHistory', label: 'Command line history', group: 'Command line' },
   { id: 'setBottomFnkeys', label: 'Show / hide function key bar', group: 'View' },
 
   { id: 'commandPalette', label: 'Command palette', group: 'Tools' },
@@ -99,7 +105,7 @@ const PRIMITIVE_LABELS: Record<string, string> = {
  */
 const LIST_ONLY_COMMANDS = new Set([
   'open', 'view', 'edit', 'copy', 'copyInPlace', 'move', 'rename', 'delete', 'deletePermanent',
-  'pack', 'unpack', 'copyNames', 'multiRename',
+  'pack', 'unpack', 'copyNames', 'multiRename', 'properties',
   'selectAll', 'deselectAll', 'invertSelection', 'selectGroup', 'unselectGroup', 'selectSameExt',
   'openInLeft', 'openInRight', 'quickFilter',
   'sortByName', 'sortByExt', 'sortByDate', 'sortBySize'

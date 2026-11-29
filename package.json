@@ -1,6 +1,6 @@
 {
   "name": "something-commander",
-  "version": "0.1.28",
+  "version": "0.1.29",
   "description": "A modern orthodox two-panel file manager",
   "main": "./out/main/index.js",
   "author": "Something Commander Contributors",
@@ -24,6 +24,7 @@
     "test:watch": "vitest",
     "test:e2e": "playwright test",
     "test:app": "electron-vite build && playwright test -c playwright.app.config.ts",
+    "test:e2e:electron": "electron-vite build && playwright test -c playwright.electron.config.ts",
     "test:e2e:update": "playwright test --update-snapshots",
     "test:visual": "playwright test",
     "test:all": "vitest run && playwright test",

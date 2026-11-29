@@ -11,7 +11,7 @@ import { act, fireEvent, render, screen, waitFor, renderHook } from '@testing-li
 import { DirCompare, compareEntries, sameTree } from '../renderer/src/components/dialogs/DirCompare'
 import { isModalOpen, useKeyboard } from '../renderer/src/hooks/useKeyboard'
 import { useOverlayStore } from '../renderer/src/stores/overlay-store'
-import { useCommandLineStore } from '../renderer/src/stores/command-line-store'
+import { useCmdlineStore } from '../renderer/src/stores/cmdline-store'
 import { usePanelStore } from '../renderer/src/stores/panel-store'
 import { useAppStore } from '../renderer/src/stores/app-store'
 import type { Entry } from '../shared/types/entry'
@@ -76,7 +76,7 @@ const rowText = (name: string): string =>
 beforeEach(() => {
   document.body.innerHTML = ''
   useOverlayStore.setState({ overlays: [] })
-  useCommandLineStore.setState({ text: '', summoned: false, focusRequest: 0, output: null, running: null })
+  useCmdlineStore.setState({ request: null })
   useAppStore.setState({ activePanel: 'left' })
   onClose = vi.fn()
   toRight = vi.fn()
@@ -127,7 +127,7 @@ describe('<DirCompare>', () => {
       act(() => void window.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })))
     }
     expect(usePanelStore.getState().setCursor).not.toHaveBeenCalled()
-    expect(useCommandLineStore.getState().text).toBe('')
+    expect(useCmdlineStore.getState().request).toBeNull()
     expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1) // no hidden Delete confirm
 
     act(() => void window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })))

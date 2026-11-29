@@ -6,6 +6,7 @@ import type {
   OperationRequest,
   OperationResult
 } from '../shared/types'
+import type { CmdRunEvent, CmdStartOptions, CmdPathCompletion } from '../shared/types/cmdline'
 
 interface PluginsAPI {
   list(): Promise<PluginManifest[]>
@@ -23,21 +24,8 @@ interface PluginsAPI {
 
 interface UtilAPI {
   calcFolderSize(folderPath: string): Promise<number>
-  runCommand(
-    command: string,
-    cwd: string,
-    shell?: string,
-    runId?: string
-  ): Promise<{
-    stdout: string
-    stderr: string
-    code: number
-    cancelled?: boolean
-    signal?: string
-    truncated?: boolean
-    spawnError?: string
-  }>
-  cancelCommand(runId: string): Promise<boolean>
+  /** Start a command detached (no output, survives the app) — Shift+Enter. */
+  runDetached(command: string, cwd: string, shell?: string): Promise<{ success: boolean; error?: string }>
   readFileContent(
     filePath: string,
     maxBytes?: number
@@ -81,7 +69,7 @@ interface UtilAPI {
     content: string
   ): Promise<{ success: boolean; bytesWritten?: number; error?: string }>
   showContextMenu(items: Array<{ label: string; id: string; separator?: boolean }>): Promise<string | null>
-  showFileProperties(filePath: string): Promise<{ success: boolean; error?: string }>
+  showFileProperties(filePath: string): Promise<{ success: boolean; error?: string; fallback?: 'showItemInFolder' }>
   getDiskSpace(pluginId: string, locationId: string): Promise<{ free: number; total: number }>
   getHomeDir(): Promise<string>
   getPathForFile(file: File): string
@@ -159,7 +147,21 @@ interface AppLifecycleAPI {
   onFlushState(flush: () => Promise<void> | void): () => void
 }
 
+/** Streaming command-line runs (spawn, no PTY). */
+interface CmdAPI {
+  /** Start `opts.command`; output arrives via onEvent tagged with `runId`. */
+  start(runId: string, opts: CmdStartOptions): Promise<{ shell: string } | { error: string }>
+  /** Stop a run and its child processes. */
+  stop(runId: string): Promise<boolean>
+  onEvent(callback: (ev: CmdRunEvent) => void): () => void
+  completePath(cwd: string, dirPart: string, base: string): Promise<CmdPathCompletion[]>
+  /** Commands on PATH (scanned once in main, cached). */
+  listCommands(): Promise<string[]>
+  shellInfo(override?: string): Promise<{ shell: string; kind: 'posix' | 'powershell' | 'cmd' }>
+}
+
 interface SomethingCommanderAPI {
+  cmd: CmdAPI
   plugins: PluginsAPI
   util: UtilAPI
   store: StoreAPI

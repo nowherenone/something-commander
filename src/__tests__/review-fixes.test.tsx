@@ -10,8 +10,6 @@ import { useKeyboard, passesToPanel } from '../renderer/src/hooks/useKeyboard'
 import { usePanelStore, parentOffset } from '../renderer/src/stores/panel-store'
 import { useAppStore } from '../renderer/src/stores/app-store'
 import { useOverlayStore } from '../renderer/src/stores/overlay-store'
-import { useCommandLineStore } from '../renderer/src/stores/command-line-store'
-import { CommandLine } from '../renderer/src/components/layout/CommandLine'
 import { chordProblem } from '../renderer/src/commands/catalog'
 import { DEFAULT_KEYBINDINGS } from '../renderer/src/stores/keybindings-store'
 import { registerCommands, _resetCommandRegistry } from '../renderer/src/commands/registry'
@@ -49,13 +47,6 @@ beforeEach(async () => {
   document.body.innerHTML = ''
   _resetCommandRegistry()
   useOverlayStore.setState({ overlays: [] })
-  useCommandLineStore.setState({
-    text: '',
-    summoned: false,
-    focusRequest: 0,
-    output: null,
-    history: []
-  })
   useAppStore.setState({ activePanel: 'left' })
   vi.mocked(window.api.plugins.readDirectory).mockImplementation(async (_p, id) => listing(id))
   vi.mocked(window.api.plugins.exists).mockResolvedValue(true)
@@ -147,70 +138,6 @@ describe('panel keys behind a dialog', () => {
     expect(tabOf('left').cursorIndex).toBe(before)
     window.dispatchEvent(key({ key: 'Escape' }))
     expect(onEscape).toHaveBeenCalled()
-  })
-})
-
-describe('command line component', () => {
-  function mount(): HTMLInputElement {
-    render(<CommandLine />)
-    return screen.getByRole('textbox') as HTMLInputElement
-  }
-
-  it('arrows move the file cursor and keep the typed text', () => {
-    useCommandLineStore.setState({ text: 'cat', history: ['echo old'] })
-    const input = mount()
-    const before = tabOf('left').cursorIndex
-    fireEvent.keyDown(input, { key: 'ArrowDown' })
-    fireEvent.keyDown(input, { key: 'ArrowDown' })
-    expect(tabOf('left').cursorIndex).toBe(before + 2)
-    expect(useCommandLineStore.getState().text).toBe('cat')
-  })
-
-  it('Ctrl+Up / Ctrl+Down walk history and give the draft back', () => {
-    useCommandLineStore.setState({ text: 'dra', history: ['newest', 'older'] })
-    const input = mount()
-    fireEvent.keyDown(input, { key: 'ArrowUp', ctrlKey: true })
-    expect(useCommandLineStore.getState().text).toBe('newest')
-    fireEvent.keyDown(input, { key: 'ArrowUp', ctrlKey: true })
-    expect(useCommandLineStore.getState().text).toBe('older')
-    fireEvent.keyDown(input, { key: 'ArrowDown', ctrlKey: true })
-    fireEvent.keyDown(input, { key: 'ArrowDown', ctrlKey: true })
-    expect(useCommandLineStore.getState().text).toBe('dra')
-  })
-
-  it('Ctrl+Shift+P is not swallowed as "insert path"', () => {
-    const input = mount()
-    fireEvent.keyDown(input, { key: 'P', ctrlKey: true, shiftKey: true })
-    expect(useCommandLineStore.getState().text).toBe('')
-  })
-
-  it('cd to a missing folder says so and does not navigate', async () => {
-    vi.mocked(window.api.plugins.exists).mockResolvedValue(false)
-    useCommandLineStore.setState({ text: 'cd nope' })
-    const input = mount()
-    fireEvent.keyDown(input, { key: 'Enter' })
-    await vi.waitFor(() => expect(window.api.plugins.exists).toHaveBeenCalled())
-    expect(tabOf('left').locationId).toBe('/a')
-  })
-
-  it('refuses to run a shell command without a real local folder', async () => {
-    const s = usePanelStore.getState()
-    const t = s.getActiveTab('left')
-    usePanelStore.setState({
-      left: { ...s.left, tabs: [{ ...t, locationId: null, locationDisplay: 'Filesystems' }] }
-    })
-    useCommandLineStore.setState({ text: 'ls' })
-    fireEvent.keyDown(mount(), { key: 'Enter' })
-    await Promise.resolve()
-    expect(window.api.util.runCommand).not.toHaveBeenCalled()
-  })
-
-  it('output outlives the line being dismissed', () => {
-    useCommandLineStore.setState({ text: 'x', output: { text: 'result', isError: false } })
-    const input = mount()
-    fireEvent.keyDown(input, { key: 'Escape' })
-    expect(useCommandLineStore.getState().text).toBe('')
-    expect(useCommandLineStore.getState().output?.text).toBe('result')
   })
 })
 

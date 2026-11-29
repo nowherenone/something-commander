@@ -383,9 +383,15 @@ export function SettingsDialog({ onClose }: SettingsDialogProps): React.JSX.Elem
                     className={`${styles.settingsInput} ${styles.inputWide}`}
                     value={settings.shell}
                     spellCheck={false}
+                    placeholder="Auto"
                     onChange={(e) => update({ shell: e.target.value })}
                   />
                 </div>
+                <p className={styles.settingsHint}>
+                  Leave blank for the default: your $SHELL on macOS/Linux (with the login-shell PATH on
+                  macOS), pwsh or Windows PowerShell on Windows. Set a path (e.g. /bin/zsh, cmd.exe) to
+                  override.
+                </p>
               </div>
 
               <div className={styles.settingsGroup}>

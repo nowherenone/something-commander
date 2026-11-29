@@ -39,5 +39,3 @@ export function installEntrySavedRefresh(): void {
     }
   })
 }
-
-installEntrySavedRefresh()
