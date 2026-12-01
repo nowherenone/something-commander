@@ -25,8 +25,24 @@ export function classifyDrop(
   // Paths unavailable (should not happen for real files) — trust the store.
   if (droppedPaths.length === 0) return 'internal'
   const ours = new Set(drag.draggedEntries.map((e) => norm(e.id)))
-  const same = droppedPaths.length === ours.size && droppedPaths.every((p) => ours.has(norm(p)))
+  if (droppedPaths.length !== ours.size) return 'external'
+  // On Linux, while a Flatpak app runs, the drag carries document-portal
+  // copies of our paths (/run/user/<uid>/doc/<id>/<name>): match those by name.
+  const ourNames = new Set([...ours].map(baseName))
+  const same = droppedPaths.every((p) => {
+    const n = norm(p)
+    if (ours.has(n)) return true
+    const portal = PORTAL_PATH.exec(n)
+    return !!portal && ourNames.has(portal[1])
+  })
   return same ? 'internal' : 'external'
+}
+
+const PORTAL_PATH = /^\/run\/user\/\d+\/doc\/[^/]+\/([^/]+)$/
+
+function baseName(p: string): string {
+  const cut = Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\'))
+  return cut < 0 ? p : p.slice(cut + 1)
 }
 
 /** Where a drop on a list row should land, or why it can't. */

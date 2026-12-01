@@ -3,10 +3,11 @@ import * as fs from 'fs/promises'
 import * as fsSync from 'fs'
 import * as os from 'os'
 import * as path from 'path'
-import { exec, spawn } from 'child_process'
+import { exec, execFile } from 'child_process'
 import { IPC_CHANNELS } from '@shared/types/ipc-channels'
 import { pluginManager } from '../plugins/plugin-manager'
 import { DirWatcher } from './dir-watch'
+import { runningSandboxedApps } from './flatpak'
 import { unsupportedArchiveKind } from '../plugins/archive/utils'
 import { openWindowsProperties, openMacProperties, openLinuxProperties, type PropertiesResult } from './file-properties'
 
@@ -159,14 +160,18 @@ export function registerSystemIPC(): void {
   ipcMain.on(IPC_CHANNELS.NATIVE_DRAG_START, (event, filePaths: string[]) => {
     const paths = localDragPaths(filePaths)
     if (paths.length === 0) return
-    // startDrag's uri-list has no CRLF and no file bytes. Targets that read
-    // the file handle then save a 0-byte file ("the file is empty").
-    const electronDrag = (): void => {
+    const drag = (files: string[]): void => {
       if (event.sender.isDestroyed()) return
-      event.sender.startDrag({ file: paths[0], files: paths, icon: getDragIcon() })
+      event.sender.startDrag({ file: files[0], files, icon: getDragIcon() })
     }
-    if (process.platform === 'linux' && dragFilesOnLinux(paths, electronDrag)) return
-    electronDrag()
+    const apps = process.platform === 'linux' ? runningSandboxedApps() : []
+    if (apps.length === 0) {
+      drag(paths)
+      return
+    }
+    // A Flatpak drop target cannot open host paths ("the file is empty"):
+    // carry document-portal paths that every running sandboxed app can open.
+    void portalPaths(paths, apps).then(drag)
   })
 
   setupDriveWatchers()
@@ -206,11 +211,31 @@ function localDragPaths(filePaths: string[]): string[] {
   return out
 }
 
-function linuxDragScript(): string | null {
+/** Paths the drag should carry; the originals on any trouble. */
+function portalPaths(paths: string[], apps: string[]): Promise<string[]> {
+  const script = portalExportScript()
+  if (!script) return Promise.resolve(paths)
+  return new Promise((resolve) => {
+    execFile('python3', [script, apps.join(','), ...paths], { timeout: 1500 }, (err, stdout) => {
+      try {
+        const out = (JSON.parse(String(stdout)) as { paths?: unknown }).paths
+        if (!err && Array.isArray(out) && out.length === paths.length && out.every((p) => typeof p === 'string')) {
+          resolve(out as string[])
+          return
+        }
+      } catch {
+        // fall through
+      }
+      resolve(paths)
+    })
+  })
+}
+
+function portalExportScript(): string | null {
   const candidates = [
-    path.join(process.resourcesPath, 'linux-file-drag.py'),
-    path.join(app.getAppPath(), 'resources', 'linux-file-drag.py'),
-    path.join(__dirname, '../../resources/linux-file-drag.py')
+    path.join(process.resourcesPath, 'linux-portal-export.py'),
+    path.join(app.getAppPath(), 'resources', 'linux-portal-export.py'),
+    path.join(__dirname, '../../resources/linux-portal-export.py')
   ]
   for (const candidate of candidates) {
     try {
@@ -220,42 +245,6 @@ function linuxDragScript(): string | null {
     }
   }
   return null
-}
-
-/** A helper that dies this fast never got as far as starting a drag. */
-const LINUX_DRAG_STARTUP_MS = 400
-
-/**
- * Hand the drag to the GTK helper. Returns false when the helper can't be
- * launched (caller falls back to startDrag right away).
- *
- * The helper runs for as long as the user holds the drag, so it must not be
- * waited on synchronously: a blocked main process can't answer the drag
- * protocol, which made our own window refuse the very drop being dragged
- * (panel to panel) and froze the UI for the duration.
- */
-function dragFilesOnLinux(paths: string[], fallback: () => void): boolean {
-  const script = linuxDragScript()
-  if (!script) return false
-  try {
-    const startedAt = Date.now()
-    const child = spawn('python3', [script, ...paths], { stdio: 'ignore' })
-    let settled = false
-    const failedEarly = (): void => {
-      if (settled) return
-      settled = true
-      // Only worth falling back while the mouse button is plausibly still down.
-      if (Date.now() - startedAt < LINUX_DRAG_STARTUP_MS) fallback()
-    }
-    child.on('error', failedEarly)
-    child.on('exit', (code) => {
-      if (code === 0) settled = true
-      else failedEarly()
-    })
-    return true
-  } catch {
-    return false
-  }
 }
 
 async function showFileProperties(filePath: string): Promise<PropertiesResult> {

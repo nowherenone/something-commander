@@ -17,10 +17,10 @@ asarUnpack:
   - node_modules/7zip-bin/**/*
   - node_modules/7zip-min/node_modules/7zip-bin/**/*
 
-# Python executes this from outside the asar. startDrag's uri-list is not enough.
+# Python runs this from outside the asar (document-portal export for drags into Flatpak apps).
 extraResources:
-  - from: resources/linux-file-drag.py
-    to: linux-file-drag.py
+  - from: resources/linux-portal-export.py
+    to: linux-portal-export.py
 
 # Windows
 win:
