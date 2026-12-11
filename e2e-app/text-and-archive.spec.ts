@@ -28,9 +28,13 @@ async function openWith(key: 'F3' | 'F4', name: string): Promise<Page> {
   await goTo(s.page, name)
   const [win] = await Promise.all([s.app.waitForEvent('window'), s.page.keyboard.press(key)])
   await win.waitForLoadState('domcontentloaded')
-  await win.waitForSelector(key === 'F3' ? '[data-text-view] [data-line]' : 'textarea')
+  await win.waitForSelector(key === 'F3' ? '[data-text-view] [data-line]' : '[data-testid="editor-text"] .cm-content')
   return win
 }
+
+/** The editor's text as drawn (every line of a short file is on screen). */
+const editorText = (e: Page): Promise<string> =>
+  e.locator('[data-testid="editor-text"] .cm-line').evaluateAll((ls) => ls.map((l) => l.textContent ?? '').join('\n'))
 
 const clipboard = (): Promise<string> => s.app.evaluate(({ clipboard }) => clipboard.readText())
 
@@ -184,21 +188,20 @@ test.describe('editor', () => {
     s = await start()
     fs.writeFileSync(path.join(s.dir, 'code.txt'), 'one\ntwo\nthree\n')
     const e = await openWith('F4', 'code.txt')
-    const ta = e.locator('textarea')
     await e.keyboard.press('Control+a')
     await e.keyboard.press('Tab')
-    expect(await ta.inputValue()).toBe('\tone\n\ttwo\n\tthree\n')
+    expect(await editorText(e)).toBe('\tone\n\ttwo\n\tthree\n')
     await e.keyboard.press('Shift+Tab')
-    expect(await ta.inputValue()).toBe('one\ntwo\nthree\n')
+    expect(await editorText(e)).toBe('one\ntwo\nthree\n')
     await e.keyboard.press('Control+z')
-    expect(await ta.inputValue()).toBe('\tone\n\ttwo\n\tthree\n')
+    expect(await editorText(e)).toBe('\tone\n\ttwo\n\tthree\n')
     await e.keyboard.press('Control+z')
-    expect(await ta.inputValue()).toBe('one\ntwo\nthree\n')
+    expect(await editorText(e)).toBe('one\ntwo\nthree\n')
     // No selection: a plain tab at the caret, and the next key lands after it.
     await e.keyboard.press('Control+Home')
     await e.keyboard.press('Tab')
     await e.keyboard.type('x')
-    expect((await ta.inputValue()).startsWith('\txone')).toBe(true)
+    expect((await editorText(e)).startsWith('\txone')).toBe(true)
     await e.keyboard.press('Escape')
     await expect(e.getByTestId('editor-close-confirm')).toBeVisible()
     await Promise.all([e.waitForEvent('close'), e.getByRole('button', { name: /Don.t save/ }).click()])
@@ -209,31 +212,61 @@ test.describe('editor', () => {
     s = await start()
     writeText()
     const e = await openWith('F4', 'notes.txt')
-    const ta = e.locator('textarea')
+    const ta = e.getByTestId('editor-text')
+    const scroller = ta.locator('.cm-scroller')
     await expect(ta).toHaveAttribute('data-wrap', 'on')
-    expect(await ta.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true)
+    expect(await scroller.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true)
     await e.keyboard.press('Alt+z')
     await expect(ta).toHaveAttribute('data-wrap', 'off')
-    expect(await ta.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true)
+    expect(await scroller.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true)
 
     await e.keyboard.press('Control+g')
     await e.keyboard.type('200')
     await e.keyboard.press('Enter')
     await expect(e.getByText(/Ln 200, Col 1/)).toBeVisible()
-    expect(await ta.evaluate((el) => el.scrollTop)).toBeGreaterThan(1000)
+    expect(await scroller.evaluate((el) => el.scrollTop)).toBeGreaterThan(1000)
     // Typing goes into the text at the new place.
     await e.keyboard.type('X')
-    expect((await ta.inputValue()).split('\n')[199]).toBe('Xrow 200')
+    await expect(ta.locator('.cm-line', { hasText: /^Xrow 200$/ })).toBeVisible()
 
     await e.keyboard.press('Control+f')
     await e.keyboard.type('needle')
     await e.keyboard.press('Enter')
-    const sel = await ta.evaluate((el) => el.value.slice(el.selectionStart, el.selectionEnd))
-    expect(sel).toBe('needle')
+    expect(await e.evaluate(() => window.getSelection()?.toString())).toBe('needle')
     await expect(e.getByText(/Ln 303/)).toBeVisible()
     // Esc closes the find box, then (modified) asks about saving.
     await e.keyboard.press('Escape')
     await expect(e.getByTestId('editor-find')).toHaveCount(0)
+    await e.keyboard.press('Escape')
+    await expect(e.getByTestId('editor-close-confirm')).toBeVisible()
+    await Promise.all([e.waitForEvent('close'), e.getByRole('button', { name: /Don.t save/ }).click()])
+  })
+
+  test('typing stays instant in an 80,000-line file', async () => {
+    s = await start()
+    const lines = Array.from({ length: 80_000 }, (_, i) => `line ${String(i + 1).padStart(6, '0')} the quick brown fox jumps over the lazy dog`)
+    fs.writeFileSync(path.join(s.dir, 'big.txt'), lines.join('\n') + '\n')
+    await cd(s.page, s.dir)
+    // Both panels in the scratch folder before touching files.
+    await s.page.keyboard.press('Alt+z')
+    await expect.poll(() => location(s.page, 'right')).toBe(s.dir)
+    const e = await openWith('F4', 'big.txt')
+    await expect(e.getByText(/80,000 lines/)).toBeVisible()
+    // In the middle of the file: the slow case for a plain text area.
+    await e.keyboard.press('Control+g')
+    await e.keyboard.type('40000')
+    await e.keyboard.press('Enter')
+    await expect(e.getByText(/Ln 40,?000, Col 1/)).toBeVisible()
+
+    const t0 = Date.now()
+    await e.keyboard.type('hello')
+    await expect(e.locator('.cm-line', { hasText: /^helloline 040000 / })).toBeVisible()
+    const ms = Date.now() - t0
+    console.log(`typing 5 characters in an 80k-line file: ${ms} ms`)
+    expect(ms).toBeLessThan(300)
+    await expect(e.getByText(/Ln 40,?000, Col 6/)).toBeVisible()
+    expect(await e.title()).toBe('big.txt *')
+
     await e.keyboard.press('Escape')
     await expect(e.getByTestId('editor-close-confirm')).toBeVisible()
     await Promise.all([e.waitForEvent('close'), e.getByRole('button', { name: /Don.t save/ }).click()])

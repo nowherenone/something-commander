@@ -1,6 +1,16 @@
 import { describe, it, expect } from 'vitest'
 import { buildRows, charCols, textBetween, wrapLine } from '../renderer/src/utils/text-wrap'
-import { findAll, lineColAt, offsetOfLine } from '../renderer/src/utils/textarea-scroll'
+import { EditorSelection, EditorState, Text } from '@codemirror/state'
+import {
+  caretPosition,
+  detectLineSeparator,
+  docLineCount,
+  findAll,
+  indentOrTab,
+  lineStart,
+  outdentLines
+} from '../renderer/src/utils/code-editor'
+import { undo, history } from '@codemirror/commands'
 import { chordFor, desktopTakesChord } from '../renderer/src/commands/catalog'
 import { altTapOpensMenu } from '../renderer/src/components/layout/MenuBar'
 import {
@@ -54,19 +64,59 @@ describe('soft wrap rows', () => {
 })
 
 describe('editor helpers', () => {
-  it('line / column of an offset and the start of a line', () => {
-    const t = 'ab\ncde\n\nf'
-    expect(lineColAt(t, 0)).toEqual({ line: 1, col: 1 })
-    expect(lineColAt(t, 5)).toEqual({ line: 2, col: 3 })
-    expect(lineColAt(t, 8)).toEqual({ line: 4, col: 1 })
-    expect(offsetOfLine(t, 2)).toBe(3)
-    expect(offsetOfLine(t, 4)).toBe(8)
-    expect(offsetOfLine(t, 99)).toBe(8)
+  const at = (doc: string, anchor: number, head = anchor): EditorState =>
+    EditorState.create({ doc, selection: EditorSelection.single(anchor, head), extensions: [history(), EditorState.tabSize.of(4)] })
+  /** Run a command; returns the state after it. */
+  const run = (state: EditorState, cmd: typeof indentOrTab): EditorState => {
+    let next = state
+    cmd({ state, dispatch: (tr) => (next = tr.state) })
+    return next
+  }
+
+  it('line / column of the caret (characters, not UTF-16 units) and the start of a line', () => {
+    expect(caretPosition(at('ab\ncde\n\nf', 0))).toEqual({ line: 1, col: 1 })
+    expect(caretPosition(at('ab\ncde\n\nf', 5))).toEqual({ line: 2, col: 3 })
+    expect(caretPosition(at('ab\ncde\n\nf', 8))).toEqual({ line: 4, col: 1 })
+    expect(caretPosition(at('a😀b', 3))).toEqual({ line: 1, col: 3 })
+    const doc = Text.of(['ab', 'cde', '', 'f'])
+    expect(lineStart(doc, 2)).toBe(3)
+    expect(lineStart(doc, 4)).toBe(8)
+    expect(lineStart(doc, 99)).toBe(8)
+  })
+
+  it('line count ignores the final newline', () => {
+    expect(docLineCount(Text.of(['']))).toBe(0)
+    expect(docLineCount(Text.of(['a', '']))).toBe(1)
+    expect(docLineCount(Text.of(['a', 'b']))).toBe(2)
   })
 
   it('find is case-insensitive and does not overlap', () => {
-    expect(findAll('Aa aA aaa', 'aa')).toEqual([0, 3, 6])
-    expect(findAll('abc', '')).toEqual([])
+    expect(findAll(Text.of(['Aa aA aaa']), 'aa').map((h) => h.from)).toEqual([0, 3, 6])
+    expect(findAll(Text.of(['abc']), '')).toEqual([])
+  })
+
+  it('the file keeps its own line breaks', () => {
+    expect(detectLineSeparator('a\nb')).toBe('\n')
+    expect(detectLineSeparator('a\r\nb\r\n')).toBe('\r\n')
+    expect(detectLineSeparator('a\rb')).toBe('\r')
+    const s = EditorState.create({ doc: 'a\r\nb\r\n', extensions: EditorState.lineSeparator.of('\r\n') })
+    expect(s.doc.lines).toBe(3)
+    expect(s.sliceDoc()).toBe('a\r\nb\r\n')
+  })
+
+  it('Tab types a tab; with lines selected Tab / Shift+Tab indent / outdent; each undoes on its own', () => {
+    expect(run(at('one', 1), indentOrTab).sliceDoc()).toBe('o\tne')
+    const all = at('one\ntwo\n\nthree\n', 0, 15)
+    const ind = run(all, indentOrTab)
+    expect(ind.sliceDoc()).toBe('\tone\n\ttwo\n\n\tthree\n')
+    expect(ind.selection.main.from).toBe(0)
+    expect(ind.sliceDoc(ind.selection.main.from, ind.selection.main.to)).toBe('\tone\n\ttwo\n\n\tthree')
+    const out = run(ind, outdentLines)
+    expect(out.sliceDoc()).toBe('one\ntwo\n\nthree\n')
+    expect(run(out, undo).sliceDoc()).toBe('\tone\n\ttwo\n\n\tthree\n')
+    expect(run(run(out, undo), undo).sliceDoc()).toBe('one\ntwo\n\nthree\n')
+    // Spaces count as indentation too; Shift+Tab on one line outdents it.
+    expect(run(at('      x', 7), outdentLines).sliceDoc()).toBe('  x')
   })
 })
 

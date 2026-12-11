@@ -1,5 +1,7 @@
 import React, { useEffect, useLayoutEffect, useState, useCallback, useRef } from 'react'
 import { flushSync } from 'react-dom'
+import { EditorSelection, EditorState, type Text } from '@codemirror/state'
+import { EditorView, type ViewUpdate } from '@codemirror/view'
 import { formatSize } from '../utils/format'
 import { useSizeFormat } from '../stores/settings-store'
 import { useEscapeKey } from '../hooks/useEscapeKey'
@@ -8,7 +10,15 @@ import { friendlyError } from '../utils/friendly-error'
 import { displayFilePath, lineCountLabel, statusSize } from './page-utils'
 import { useWordWrap } from '../hooks/useWordWrap'
 import { GoToLine } from '../components/GoToLine'
-import { findAll, lineColAt, offsetOfLine, scrollTextareaTo } from '../utils/textarea-scroll'
+import {
+  caretPosition,
+  docLineCount,
+  editorExtensions,
+  findAll,
+  lineStart,
+  wrapCompartment,
+  wrapExtension
+} from '../utils/code-editor'
 import viewerStyles from '../styles/viewer.module.css'
 
 interface EditorPageProps {
@@ -18,40 +28,36 @@ interface EditorPageProps {
 
 export function EditorPage({ filePath, fileName }: EditorPageProps): React.JSX.Element {
   const sizeFormat = useSizeFormat()
-  const [content, setContent] = useState('')
-  const [originalContent, setOriginalContent] = useState('')
-  const originalContentRef = useRef('')
-  originalContentRef.current = originalContent
+  /** The file's text as loaded; handed to the editor once, when it appears. */
+  const initialTextRef = useRef('')
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [saveMessage, setSaveMessage] = useState<string | null>(null)
   const [modified, setModified] = useState(false)
   const [fileSize, setFileSize] = useState(0)
+  const [lineCount, setLineCount] = useState(0)
   const [confirmClose, setConfirmClose] = useState(false)
-  const textareaRef = useRef<HTMLTextAreaElement>(null)
+  const hostRef = useRef<HTMLDivElement>(null)
+  const viewRef = useRef<EditorView | null>(null)
+  /** The text as last saved (or loaded): "modified" means the text differs from it. */
+  const savedDocRef = useRef<Text | null>(null)
   const [wrap, , toggleWrap] = useWordWrap()
+  const wrapRef = useRef(wrap)
+  wrapRef.current = wrap
   const [caret, setCaret] = useState({ line: 1, col: 1 })
   const [gotoOpen, setGotoOpen] = useState(false)
   const [findOpen, setFindOpen] = useState(false)
   const [findText, setFindText] = useState('')
   const [findNote, setFindNote] = useState<string | null>(null)
   const findInputRef = useRef<HTMLInputElement>(null)
-  // Select, keyup and click all report the caret: measure once per frame.
-  const caretFrame = useRef(0)
-  const updateCaret = useCallback(() => {
-    if (caretFrame.current) return
-    caretFrame.current = requestAnimationFrame(() => {
-      caretFrame.current = 0
-      const ta = textareaRef.current
-      if (ta) setCaret(lineColAt(ta.value, ta.selectionEnd))
-    })
-  }, [])
   // Latest values for the window-level listeners (close guard, Ctrl+S).
   const modifiedRef = useRef(false)
   modifiedRef.current = modified
   /** Set once the user chose to close (saved, or "Don't save"): the guard lets go. */
   const allowCloseRef = useRef(false)
+
+  const focusText = useCallback(() => viewRef.current?.focus(), [])
 
   // The window title is the file being edited, not the app name.
   useEffect(() => {
@@ -88,9 +94,7 @@ export function EditorPage({ filePath, fileName }: EditorPageProps): React.JSX.E
         } else if (res.isBinary) {
           setLoadError('Cannot edit binary files. Use F3 viewer instead.')
         } else {
-          const text = typeof res.data === 'string' ? res.data : ''
-          setContent(text)
-          setOriginalContent(text)
+          initialTextRef.current = typeof res.data === 'string' ? res.data : ''
         }
       } catch (err) {
         setLoadError(friendlyError(err))
@@ -100,7 +104,52 @@ export function EditorPage({ filePath, fileName }: EditorPageProps): React.JSX.E
     loadFile()
   }, [filePath])
 
+  // Every edit / caret move: the status bar and the "modified" mark follow.
+  // Comparing with the saved text is cheap — the two share most of their tree.
+  const onUpdate = useCallback((u: ViewUpdate) => {
+    if (u.docChanged) {
+      const saved = savedDocRef.current
+      setModified(!saved || !u.state.doc.eq(saved))
+      setLineCount(docLineCount(u.state.doc))
+      setSaveMessage(null)
+    }
+    if (u.docChanged || u.selectionSet) setCaret(caretPosition(u.state))
+  }, [])
+
+  // The editor is made once, when the text has loaded; after that the user's
+  // typing is the only thing that changes it (React never rewrites the text).
+  useLayoutEffect(() => {
+    const host = hostRef.current
+    if (!host || loading || loadError) return
+    const text = initialTextRef.current
+    const state = EditorState.create({
+      doc: text,
+      extensions: editorExtensions({ text, wrap: wrapRef.current, onUpdate })
+    })
+    const view = new EditorView({ state, parent: host })
+    viewRef.current = view
+    savedDocRef.current = state.doc
+    setLineCount(docLineCount(state.doc))
+    setCaret(caretPosition(state))
+    view.focus()
+    return () => {
+      view.destroy()
+      viewRef.current = null
+    }
+  }, [loading, loadError, onUpdate])
+
+  // Wrapping on / off keeps the caret in view.
+  useEffect(() => {
+    const view = viewRef.current
+    if (!view) return
+    view.dispatch({
+      effects: [wrapCompartment.reconfigure(wrapExtension(wrap)), EditorView.scrollIntoView(view.state.selection.main.head, { y: 'center' })]
+    })
+  }, [wrap])
+
   const handleSave = useCallback(async (): Promise<boolean> => {
+    const view = viewRef.current
+    if (!view) return false
     setSaving(true)
     setSaveMessage(null)
 
@@ -111,6 +160,9 @@ export function EditorPage({ filePath, fileName }: EditorPageProps): React.JSX.E
       return false
     }
     let saved = false
+    const doc = view.state.doc
+    // sliceDoc joins lines with the file's own line break.
+    const content = view.state.sliceDoc()
 
     try {
       const result = await window.api.util.saveEntryContent(
@@ -119,8 +171,11 @@ export function EditorPage({ filePath, fileName }: EditorPageProps): React.JSX.E
         content
       )
       if (result.success) {
-        setOriginalContent(content)
-        setModified(false)
+        savedDocRef.current = doc
+        // Typing while the save was on its way is still unsaved.
+        const still = !(viewRef.current?.state.doc ?? doc).eq(doc)
+        setModified(still)
+        modifiedRef.current = still
         setFileSize(
           typeof result.bytesWritten === 'number'
             ? result.bytesWritten
@@ -129,7 +184,6 @@ export function EditorPage({ filePath, fileName }: EditorPageProps): React.JSX.E
         setSaveMessage('Saved')
         window.setTimeout(() => setSaveMessage(null), 2000)
         saved = true
-        modifiedRef.current = false
         // Panels showing this file's archive have no folder watcher to tell
         // them: say so explicitly, or they keep the old size until Ctrl+R.
         window.api.util.notifyEntrySaved?.(target.pluginId, target.entryId)
@@ -141,13 +195,7 @@ export function EditorPage({ filePath, fileName }: EditorPageProps): React.JSX.E
     }
     setSaving(false)
     return saved
-  }, [filePath, content])
-
-  const handleChange = useCallback((e: React.ChangeEvent<HTMLTextAreaElement>) => {
-    setContent(e.target.value)
-    setModified(e.target.value !== originalContent)
-    setSaveMessage(null)
-  }, [originalContent])
+  }, [filePath])
 
   const rootRef = useRef<HTMLDivElement>(null)
 
@@ -158,10 +206,10 @@ export function EditorPage({ filePath, fileName }: EditorPageProps): React.JSX.E
 
   const cancelClose = useCallback(() => {
     setConfirmClose(false)
-    // Back to typing: without this the text area stays unfocused and both
+    // Back to typing: without this the text stays unfocused and both
     // typing and Ctrl+S silently did nothing.
-    window.setTimeout(() => textareaRef.current?.focus(), 0)
-  }, [])
+    window.setTimeout(focusText, 0)
+  }, [focusText])
 
   const saveAndClose = useCallback(async () => {
     if (await handleSave()) closeNow()
@@ -177,43 +225,45 @@ export function EditorPage({ filePath, fileName }: EditorPageProps): React.JSX.E
       setGotoOpen(false)
       setFindOpen(false)
       setFindNote(null)
-      window.setTimeout(() => textareaRef.current?.focus(), 0)
+      window.setTimeout(focusText, 0)
     } else if (modified) setConfirmClose(true)
     else closeNow()
   })
 
-  /** Select [start, end) in the text and bring it into view. */
-  const revealRange = useCallback((start: number, end: number) => {
-    const ta = textareaRef.current
-    if (!ta) return
-    ta.focus()
-    ta.setSelectionRange(start, end)
-    scrollTextareaTo(ta, start)
-    setCaret(lineColAt(ta.value, end))
+  /** Select [from, to) in the text, bring it into view and type there next. */
+  const revealRange = useCallback((from: number, to: number) => {
+    const view = viewRef.current
+    if (!view) return
+    view.dispatch({
+      selection: EditorSelection.single(from, to),
+      effects: EditorView.scrollIntoView(from, { y: 'center', x: 'center' })
+    })
+    view.focus()
   }, [])
 
   /** F3 / Enter in the Find box: next (or previous) match after the caret. */
   const findNext = useCallback(
     (direction: 1 | -1) => {
-      const ta = textareaRef.current
-      if (!ta || !findText) {
+      const view = viewRef.current
+      if (!view || !findText) {
         flushSync(() => setFindOpen(true))
         findInputRef.current?.focus()
         return
       }
-      const hits = findAll(ta.value, findText)
+      const hits = findAll(view.state.doc, findText)
       if (hits.length === 0) {
         setFindNote('No matches')
         return
       }
+      const sel = view.state.selection.main
       let idx: number
       if (direction === 1) {
-        idx = hits.findIndex((h) => h >= ta.selectionEnd)
+        idx = hits.findIndex((h) => h.from >= sel.to)
         if (idx < 0) idx = 0
       } else {
         idx = -1
         for (let i = hits.length - 1; i >= 0; i--) {
-          if (hits[i] < ta.selectionStart) {
+          if (hits[i].from < sel.from) {
             idx = i
             break
           }
@@ -221,7 +271,7 @@ export function EditorPage({ filePath, fileName }: EditorPageProps): React.JSX.E
         if (idx < 0) idx = hits.length - 1
       }
       setFindNote(`${idx + 1} / ${hits.length}`)
-      revealRange(hits[idx], hits[idx] + findText.length)
+      revealRange(hits[idx].from, hits[idx].to)
     },
     [findText, revealRange]
   )
@@ -234,12 +284,12 @@ export function EditorPage({ filePath, fileName }: EditorPageProps): React.JSX.E
       const k = e.key.toLowerCase()
       if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && k === 'f') {
         e.preventDefault()
-        const ta = textareaRef.current
-        const picked = ta ? ta.value.slice(ta.selectionStart, ta.selectionEnd) : ''
+        const state = viewRef.current?.state
+        const picked = state ? state.sliceDoc(state.selection.main.from, state.selection.main.to) : ''
         // Rendered and focused NOW: keys typed right after Ctrl+F must land
         // in the Find box, never in the document.
         flushSync(() => {
-          if (picked && !picked.includes('\n')) setFindText(picked)
+          if (picked && !/[\r\n]/.test(picked)) setFindText(picked)
           setFindOpen(true)
           setGotoOpen(false)
         })
@@ -263,12 +313,6 @@ export function EditorPage({ filePath, fileName }: EditorPageProps): React.JSX.E
     return () => window.removeEventListener('keydown', onKey, true)
   }, [loading, loadError, confirmClose, findNext, toggleWrap])
 
-  // Wrapping on / off keeps the caret in view.
-  useEffect(() => {
-    const ta = textareaRef.current
-    if (ta && document.activeElement === ta) scrollTextareaTo(ta, ta.selectionEnd)
-  }, [wrap])
-
   // Closing the window any other way (title-bar button, Alt+F4, the window
   // manager) must not throw unsaved text away: refuse the close and ask.
   useEffect(() => {
@@ -283,7 +327,7 @@ export function EditorPage({ filePath, fileName }: EditorPageProps): React.JSX.E
   }, [])
 
   // Ctrl+S saves wherever the focus is — the text, a button, the question
-  // dialog — not only while the text area happens to have it.
+  // dialog — not only while the text happens to have it.
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
       if (!(e.ctrlKey || e.metaKey) || e.altKey || e.key.toLowerCase() !== 's') return
@@ -299,64 +343,12 @@ export function EditorPage({ filePath, fileName }: EditorPageProps): React.JSX.E
 
   useEffect(() => {
     const t = setTimeout(() => {
-      if (textareaRef.current) {
-        textareaRef.current.focus()
-      } else {
-        rootRef.current?.focus()
-      }
+      if (viewRef.current) viewRef.current.focus()
+      else rootRef.current?.focus()
     }, 0)
     return () => clearTimeout(t)
   }, [])
 
-  /**
-   * Tab inserts a tab; with several lines selected, Tab / Shift+Tab indent or
-   * outdent them. Edits go through insertText so Ctrl+Z undoes them (setting
-   * the value from React wiped the undo history and the selected text).
-   */
-  const handleKeyDown = useCallback((e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key !== 'Tab' || e.ctrlKey || e.altKey || e.metaKey) return
-    e.preventDefault()
-    const ta = e.currentTarget
-    const { selectionStart: a, selectionEnd: b, value } = ta
-    const multiLine = value.slice(a, b).includes('\n')
-    if (!multiLine && !e.shiftKey) {
-      document.execCommand('insertText', false, '\t')
-      return
-    }
-    const lineStart = value.lastIndexOf('\n', a - 1) + 1
-    // A selection ending at the very start of a line does not take that line.
-    const blockEnd = b > a && value[b - 1] === '\n' ? b - 1 : b
-    const lineEndIdx = value.indexOf('\n', blockEnd)
-    const lineEnd = lineEndIdx < 0 ? value.length : lineEndIdx
-    const block = value.slice(lineStart, lineEnd)
-    const next = block
-      .split('\n')
-      .map((l) =>
-        e.shiftKey ? (l.startsWith('\t') ? l.slice(1) : l.replace(/^ {1,4}/, '')) : l.length > 0 ? '\t' + l : l
-      )
-      .join('\n')
-    if (next === block) return
-    ta.setSelectionRange(lineStart, lineEnd)
-    document.execCommand('insertText', false, next)
-    ta.setSelectionRange(lineStart, lineStart + next.length)
-  }, [])
-
-  // The text area is NOT controlled: React would rewrite all of its text on
-  // every key press (about a second per key in a 4 MB file). It gets the
-  // file's text once, when it appears; after that the user's typing is the
-  // only thing that changes it, and `content` follows it.
-  useLayoutEffect(() => {
-    const ta = textareaRef.current
-    if (ta && !loading && !loadError) ta.value = originalContentRef.current
-  }, [loading, loadError])
-
-  // Counting lines walks the whole text: once per change, not per render.
-  const lineCount = React.useMemo(() => {
-    if (loadError || content.length === 0) return 0
-    let n = 1
-    for (let i = content.indexOf('\n'); i >= 0; i = content.indexOf('\n', i + 1)) n++
-    return content.endsWith('\n') ? n - 1 : n
-  }, [content, loadError])
   const displayPath = displayFilePath(filePath)
 
   return (
@@ -449,34 +441,7 @@ export function EditorPage({ filePath, fileName }: EditorPageProps): React.JSX.E
           {loadError}
         </div>
       ) : (
-        <textarea
-          ref={textareaRef}
-          onChange={handleChange}
-          onKeyDown={handleKeyDown}
-          onSelect={updateCaret}
-          onKeyUp={updateCaret}
-          onClick={updateCaret}
-          wrap={wrap ? 'soft' : 'off'}
-          data-wrap={wrap ? 'on' : 'off'}
-          autoFocus
-          spellCheck={false}
-          style={{
-            flex: 1,
-            resize: 'none',
-            background: 'var(--bg-panel)',
-            color: 'var(--text-primary)',
-            border: 'none',
-            padding: 'var(--space-4) var(--space-5)',
-            fontFamily: 'var(--font-family)',
-            fontSize: 'var(--font-size)',
-            lineHeight: 1.5,
-            outline: 'none',
-            tabSize: 4,
-            whiteSpace: wrap ? 'pre-wrap' : 'pre',
-            overflowWrap: wrap ? 'anywhere' : 'normal',
-            overflowX: wrap ? 'hidden' : 'auto'
-          }}
-        />
+        <div ref={hostRef} style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }} />
       )}
 
       <div
@@ -518,8 +483,11 @@ export function EditorPage({ filePath, fileName }: EditorPageProps): React.JSX.E
             maxLine={Math.max(1, lineCount)}
             onGo={(n) => {
               setGotoOpen(false)
-              const off = offsetOfLine(content, n)
-              revealRange(off, off)
+              const view = viewRef.current
+              if (view) {
+                const off = lineStart(view.state.doc, n)
+                revealRange(off, off)
+              }
             }}
             onClose={() => setGotoOpen(false)}
           />

@@ -12,6 +12,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { renderHook } from '@testing-library/react'
 import { ViewerPage } from '../renderer/src/pages/ViewerPage'
 import { EditorPage } from '../renderer/src/pages/EditorPage'
+import { EditorView } from '@codemirror/view'
 import { useEscapeKey } from '../renderer/src/hooks/useEscapeKey'
 import {
   countLines,
@@ -196,9 +197,14 @@ describe('<EditorPage>', () => {
   const open = async (content = 'hello\n', path = 'archive|/t/plain.zip::a.txt', name = 'a.txt') => {
     util().readEntryContent.mockResolvedValue({ data: content, totalSize: content.length, isBinary: false })
     render(<EditorPage filePath={path} fileName={name} />)
-    const ta = (await screen.findByRole('textbox')) as HTMLTextAreaElement
+    const ta = await screen.findByRole('textbox', { name: 'File text' })
     act(() => ta.focus())
     return ta
+  }
+  /** Replace the whole text, as typing would. */
+  const edit = (ta: HTMLElement, text: string): void => {
+    const view = EditorView.findFromDOM(ta)!
+    act(() => view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text }, userEvent: 'input.type' }))
   }
   const confirm = (): HTMLElement | null => screen.queryByTestId('editor-close-confirm')
 
@@ -211,7 +217,7 @@ describe('<EditorPage>', () => {
 
   it('modified: Esc asks; Esc again cancels AND gives the text its focus back', async () => {
     const ta = await open()
-    fireEvent.change(ta, { target: { value: 'EDIT hello\n' } })
+    edit(ta, 'EDIT hello\n')
     expect(document.title).toBe('a.txt *')
     press({ key: 'Escape' }, ta)
     expect(confirm()).not.toBeNull()
@@ -224,7 +230,7 @@ describe('<EditorPage>', () => {
 
   it('Ctrl+S saves wherever the focus is and tells the panels what was saved', async () => {
     const ta = await open()
-    fireEvent.change(ta, { target: { value: 'EDIT hello\n' } })
+    edit(ta, 'EDIT hello\n')
     act(() => ta.blur())
     expect(document.activeElement).toBe(document.body)
     press({ key: 's', ctrlKey: true }, document.body)
@@ -236,7 +242,7 @@ describe('<EditorPage>', () => {
 
   it('Ctrl+S in the question saves and closes', async () => {
     const ta = await open()
-    fireEvent.change(ta, { target: { value: 'x' } })
+    edit(ta, 'x')
     press({ key: 'Escape' }, ta)
     press({ key: 's', ctrlKey: true })
     await waitFor(() => expect(closeSpy).toHaveBeenCalledTimes(1))
@@ -245,7 +251,7 @@ describe('<EditorPage>', () => {
 
   it('"Don’t save" closes without saving', async () => {
     const ta = await open()
-    fireEvent.change(ta, { target: { value: 'y' } })
+    edit(ta, 'y')
     press({ key: 'Escape' }, ta)
     fireEvent.click(screen.getByRole('button', { name: 'Don’t save' }))
     expect(closeSpy).toHaveBeenCalledTimes(1)
@@ -261,7 +267,7 @@ describe('<EditorPage>', () => {
     }
     expect(tryClose().defaultPrevented).toBe(false) // nothing to lose
 
-    fireEvent.change(ta, { target: { value: 'unsaved' } })
+    edit(ta, 'unsaved')
     expect(tryClose().defaultPrevented).toBe(true)
     expect(confirm()).not.toBeNull()
 
@@ -269,10 +275,20 @@ describe('<EditorPage>', () => {
     expect(tryClose().defaultPrevented).toBe(false)
   })
 
+  it('a CRLF file is saved with its CRLF line breaks; the status bar follows the caret', async () => {
+    const ta = await open('a\r\nb😀c\r\n', 'local-filesystem|/t/w.txt', 'w.txt')
+    const view = EditorView.findFromDOM(ta)!
+    act(() => view.dispatch({ changes: { from: 0, insert: 'X' }, selection: { anchor: 6 }, userEvent: 'input.type' })) // after the emoji (a line break is one position)
+    expect(document.body.textContent).toMatch(/Ln 2, Col 3/)
+    expect(document.body.textContent).toMatch(/2 lines/)
+    press({ key: 's', ctrlKey: true }, ta)
+    await waitFor(() => expect(util().saveEntryContent).toHaveBeenCalledWith('local-filesystem', '/t/w.txt', 'Xa\r\nb😀c\r\n'))
+  })
+
   it('a failed save keeps the window open and says why in plain words', async () => {
     util().saveEntryContent.mockResolvedValue({ success: false, error: "Error invoking remote method 'viewer:saveEntryContent': Error: EACCES: permission denied, open '/t/a.txt'" })
     const ta = await open('a', 'local-filesystem|/t/a.txt')
-    fireEvent.change(ta, { target: { value: 'b' } })
+    edit(ta, 'b')
     press({ key: 'Escape' }, ta)
     fireEvent.click(within(confirm()!).getByRole('button', { name: /^Save/ }))
     await waitFor(() => expect(confirm()).toBeNull())
