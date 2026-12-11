@@ -26,18 +26,10 @@
   color: var(--text-muted);
 }
 
-/* Active: accent rail, tinted location bar, accent-coloured current folder */
+/* Active: tinted location bar, accent-coloured current folder (no edge rail) */
 .panel.active {
   border-right-color: var(--border-subtle);
   z-index: var(--z-content);
-}
-
-.panel.active::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  box-shadow: inset 2px 0 0 0 var(--accent);
 }
 
 .panel.active .locationBar {
@@ -159,10 +151,9 @@
   color: var(--text-muted);
 }
 
-/* Active: soft left accent rail + full contrast */
+/* Active: full contrast (no edge rail) */
 .panel.active {
   border-right-color: var(--border-subtle);
-  box-shadow: inset 2px 0 0 0 var(--accent);
   z-index: var(--z-content);
 }
 

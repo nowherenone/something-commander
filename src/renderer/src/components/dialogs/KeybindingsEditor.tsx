@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react'
-import { useKeybindingsStore, type Keybinding } from '../../stores/keybindings-store'
-import { chordProblem, commandLabel, formatChord, isRemappable } from '../../commands/catalog'
+import { useKeybindingsStore, chordKey, type Keybinding } from '../../stores/keybindings-store'
+import { chordProblem, commandLabel, desktopTakesChord, formatChord, isRemappable } from '../../commands/catalog'
 import dialogStyles from '../../styles/dialogs.module.css'
 import styles from '../../styles/palette.module.css'
 
@@ -50,7 +50,7 @@ export function KeybindingsEditor(): React.JSX.Element {
       if (current) {
         const next: Keybinding = {
           action: current.action,
-          key: e.key.length === 1 ? e.key.toLowerCase() : e.key,
+          key: chordKey(e),
           ...(e.ctrlKey ? { ctrl: true } : {}),
           ...(e.altKey ? { alt: true } : {}),
           ...(e.shiftKey ? { shift: true } : {})
@@ -134,6 +134,11 @@ export function KeybindingsEditor(): React.JSX.Element {
                     {capturing === index && rejected && (
                       <span className={styles.kbConflict} role="alert">
                         {rejected}
+                      </span>
+                    )}
+                    {desktopTakesChord(b) && (
+                      <span className={styles.kbConflict} title="The desktop (window manager) takes this key before the app sees it">
+                        taken by the desktop
                       </span>
                     )}
                     {clash && (

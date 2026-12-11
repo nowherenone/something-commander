@@ -5,28 +5,75 @@
   background: var(--bg-panel);
 }
 
+/* Wrapped rows always fit the width: no sideways scrolling. */
+.container.wrap {
+  overflow-x: hidden;
+}
+
 .spacer {
   position: relative;
 }
 
 .slice {
   position: absolute;
+  top: 0;
   left: 0;
   right: 0;
   font-family: var(--font-mono);
   font-size: var(--font-size-small);
   color: var(--text-secondary);
-  padding: 0 var(--space-5);
   white-space: pre;
+  tab-size: 4;
   line-height: 1.45;
+  /* The app is user-select: none; file text is there to be read and copied. */
+  user-select: text;
+  cursor: text;
 }
 
+.slice ::selection {
+  background: color-mix(in srgb, var(--accent) 45%, transparent);
+  color: var(--text-primary);
+}
+
+/* Measures the text column; never seen, never selected. */
+.probe {
+  visibility: hidden;
+  height: 0;
+  overflow: hidden;
+  user-select: none;
+  pointer-events: none;
+}
+
+/* 100 characters, drawn by CSS so they are not part of the page's text. */
+.probeChars::before {
+  content: '0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000';
+}
+
+/* Rows sit at their own offset, so the window around the view and a row
+   kept for an off-screen selection start can share one container. */
 .line {
+  position: absolute;
+  left: var(--space-5);
+  right: var(--space-5);
   display: flex;
 }
 
-.lineHighlight {
-  background: var(--accent-tint);
+.probeLine {
+  display: flex;
+  margin: 0 var(--space-5);
+}
+
+/* Search matches inside the text; the one stepped to stands out. */
+.match {
+  background: color-mix(in srgb, var(--accent) 32%, transparent);
+  color: var(--text-primary);
+  border-radius: 2px;
+}
+
+.matchCurrent {
+  background: var(--mark-selected);
+  color: color-mix(in srgb, var(--mark-selected) 12%, black);
+  border-radius: 2px;
 }
 
 .lineNumber {

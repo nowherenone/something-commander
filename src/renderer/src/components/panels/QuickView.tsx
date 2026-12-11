@@ -3,6 +3,7 @@ import { formatSize } from '../../utils/format'
 import { useSizeFormat } from '../../stores/settings-store'
 import { bytesToHex, bytesToText, formatHexLines } from '../../utils/hex'
 import { FileContentView } from '../FileContentView'
+import { useWordWrap } from '../../hooks/useWordWrap'
 import { EntryIcon } from '../icons'
 import type { Entry } from '@shared/types'
 import styles from '../../styles/quickview.module.css'
@@ -25,6 +26,9 @@ export function QuickView({ entry, pluginId }: QuickViewProps): React.JSX.Elemen
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const contentRef = useRef<HTMLDivElement>(null)
+  // Same wrap switch as the viewer (W there); a hex dump never wraps.
+  const [wrapPref] = useWordWrap()
+  const wrap = wrapPref && !isBinary
 
   useEffect(() => {
     if (!entry || entry.isContainer) {
@@ -96,7 +100,7 @@ export function QuickView({ entry, pluginId }: QuickViewProps): React.JSX.Elemen
       ) : error ? (
         <div className={panelStyles.error}>{error}</div>
       ) : (
-        <FileContentView lines={lines} lineHeight={16} scrollRef={contentRef} />
+        <FileContentView lines={lines} lineHeight={16} scrollRef={contentRef} wrap={wrap} />
       )}
     </div>
   )

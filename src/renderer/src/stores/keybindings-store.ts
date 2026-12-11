@@ -25,9 +25,14 @@ const DEFAULT_KEYBINDINGS: Keybinding[] = [
   { key: 'F4', action: 'edit' },
   { key: 'F5', action: 'copy' },
   { key: 'F5', alt: true, action: 'pack' },
+  // Linux desktops (GNOME, Cinnamon, MATE…) take Alt+F5 and Alt+F7 for the
+  // window manager before the app ever sees them: Alt+P, Alt+U and Ctrl+F
+  // always reach us (menus show them there instead).
+  { key: 'p', alt: true, action: 'pack' },
   { key: 'F6', action: 'move' },
   { key: 'F7', action: 'mkdir' },
   { key: 'F7', alt: true, action: 'search' },
+  { key: 'f', ctrl: true, action: 'search' },
   { key: 'F2', action: 'rename' },
   { key: 'F6', shift: true, action: 'rename' },
   { key: 'F1', action: 'about' },
@@ -57,8 +62,12 @@ const DEFAULT_KEYBINDINGS: Keybinding[] = [
   { key: 'F9', action: 'settings' },
   { key: 'F10', action: 'quit' },
   { key: 'F9', alt: true, action: 'unpack' },
+  { key: 'u', alt: true, action: 'unpack' },
   { key: 'F1', alt: true, action: 'driveMenuLeft' },
   { key: 'F2', alt: true, action: 'driveMenuRight' },
+  // Alt+F1 / Alt+F2 / Alt+F8 belong to the window manager on Linux desktops.
+  { key: '1', alt: true, action: 'driveMenuLeft' },
+  { key: '2', alt: true, action: 'driveMenuRight' },
   // Ctrl-letter commands.
   { key: 'a', ctrl: true, action: 'selectAll' },
   { key: 'd', ctrl: true, action: 'driveMenu' },
@@ -84,7 +93,8 @@ const DEFAULT_KEYBINDINGS: Keybinding[] = [
   { key: 'Enter', ctrl: true, action: 'cmdlinePasteName' },
   { key: 'Enter', ctrl: true, shift: true, action: 'cmdlinePastePath' },
   { key: 'p', ctrl: true, action: 'cmdlinePasteDir' },
-  { key: 'F8', alt: true, action: 'cmdlineHistory' }
+  { key: 'F8', alt: true, action: 'cmdlineHistory' },
+  { key: 'h', alt: true, action: 'cmdlineHistory' }
 ]
 
 /** Actions added with the command-line upgrade (v4 migration marker set). */
@@ -152,21 +162,65 @@ export function migrateCmdlineBindings(saved: Keybinding[]): Keybinding[] {
   return [...filtered, ...additions]
 }
 
+/**
+ * Chords added as a second way to reach a command whose classic key the
+ * desktop may swallow. Appended ONCE to a saved list (marker below), and only
+ * where the chord is still free — a user who later moves them keeps the move.
+ */
+export const DESKTOP_SAFE_ADDITIONS: readonly Keybinding[] = [
+  { key: 'p', alt: true, action: 'pack' },
+  { key: 'u', alt: true, action: 'unpack' },
+  { key: 'f', ctrl: true, action: 'search' },
+  { key: '1', alt: true, action: 'driveMenuLeft' },
+  { key: '2', alt: true, action: 'driveMenuRight' },
+  { key: 'h', alt: true, action: 'cmdlineHistory' }
+]
+const DESKTOP_SAFE_MARKER = 'sc-keybindings-desktop-safe-v2'
+
+export function migrateDesktopSafeBindings(saved: Keybinding[]): Keybinding[] {
+  const chords = new Set(saved.map(bindingKey))
+  const additions = DESKTOP_SAFE_ADDITIONS.filter((b) => !chords.has(bindingKey(b)))
+  return additions.length > 0 ? [...saved, ...additions] : saved
+}
+
 function loadBindings(): Keybinding[] {
   try {
     const saved = localStorage.getItem('flemanager-keybindings')
     if (saved) {
       const parsed = JSON.parse(saved) as Keybinding[]
-      if (Array.isArray(parsed) && parsed.length > 0) return migrateCmdlineBindings(migrateBindings(parsed))
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        let out = migrateCmdlineBindings(migrateBindings(parsed))
+        if (!localStorage.getItem(DESKTOP_SAFE_MARKER)) {
+          out = migrateDesktopSafeBindings(out)
+          localStorage.setItem(DESKTOP_SAFE_MARKER, '1')
+          localStorage.setItem('flemanager-keybindings', JSON.stringify(out))
+        }
+        return out
+      }
     }
+    localStorage.setItem(DESKTOP_SAFE_MARKER, '1')
   } catch { /* ignore */ }
   return [...DEFAULT_KEYBINDINGS]
+}
+
+/**
+ * The key a chord names, whatever keyboard layout is active: a single
+ * character comes back lower-cased, and a letter or digit typed on another
+ * layout (Russian "з" on the P key) comes back as the Latin key it sits on,
+ * so Alt+P / Ctrl+F work without switching layouts first.
+ */
+export function chordKey(e: Pick<KeyboardEvent, 'key' | 'code'>): string {
+  if (e.key.length !== 1) return e.key
+  const k = e.key.toLowerCase()
+  if (/^[\x20-\x7e]$/.test(k)) return k
+  const m = /^(?:Key([A-Z])|Digit(\d))$/.exec(e.code ?? '')
+  return m ? (m[1] ?? m[2]).toLowerCase() : k
 }
 
 function matchBinding(bindings: Keybinding[], e: KeyboardEvent): string | null {
   // Single-char keys compare case-insensitively so Shift+letter combos match
   // lowercase bindings ("D" with shiftKey → binding key "d").
-  const k = e.key.length === 1 ? e.key.toLowerCase() : e.key
+  const k = chordKey(e)
   for (const b of bindings) {
     if (
       k === b.key &&

@@ -7,7 +7,8 @@ import {
   maxCursorIndex,
   homeBookmarks
 } from '../stores/panel-store'
-import { useKeybindingsStore } from '../stores/keybindings-store'
+import { useKeybindingsStore, chordKey } from '../stores/keybindings-store'
+import { TEXT_VIEW_SELECT_ALL } from '../components/FileContentView'
 import { isListOnlyCommand, isRemappable, isReservedChord } from '../commands/catalog'
 import { useOverlayStore } from '../stores/overlay-store'
 import { useSettingsStore } from '../stores/settings-store'
@@ -91,6 +92,18 @@ export function shouldReleaseFocus(el: Element | null): boolean {
   return true
 }
 
+/** The file preview (FileContentView) holding the text selection, if any. */
+function selectedTextView(): HTMLElement | null {
+  const sel = typeof document !== 'undefined' ? document.getSelection() : null
+  if (!sel || sel.isCollapsed || !sel.anchorNode) return null
+  const el = sel.anchorNode.nodeType === Node.TEXT_NODE ? sel.anchorNode.parentElement : (sel.anchorNode as Element)
+  return (el?.closest?.('[data-text-view]') as HTMLElement | null) ?? null
+}
+
+function textViewHasSelection(): boolean {
+  return selectedTextView() !== null
+}
+
 /** Give the keyboard back to the panels: drop focus from whatever chrome holds it. */
 export function releaseFocusToPanels(): void {
   const el = document.activeElement
@@ -114,7 +127,7 @@ export function passesToPanel(e: KeyboardEvent): boolean {
     return true
   }
   if (e.getModifierState?.('AltGraph')) return false // AltGr types characters
-  const key = e.key.length === 1 ? e.key.toLowerCase() : e.key
+  const key = chordKey(e)
   if (e.altKey && !e.ctrlKey) return key !== 'Enter'
   if (!e.ctrlKey) return false
   if (e.altKey) return false // Ctrl+Alt+letter: quick search, not from a text field
@@ -241,6 +254,19 @@ export function useKeyboard(actions: KeyboardNavActions = {}): void {
         }
       }
 
+      // Ctrl+C / Ctrl+A over text selected in a file preview (quick view)
+      // copy / select that text, not the panel's file names.
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && textViewHasSelection()) {
+        const k = chordKey(e).toLowerCase()
+        if (k === 'c' || k === 'insert') return
+        if (k === 'a') {
+          // Select all of the previewed file's text.
+          e.preventDefault()
+          selectedTextView()?.dispatchEvent(new CustomEvent(TEXT_VIEW_SELECT_ALL))
+          return
+        }
+      }
+
       // A chord the user (or the defaults) bound to a command wins over the
       // built-in navigation below — only the bare list keys are fixed.
       const listVisible = activePanelShowsList()
@@ -249,7 +275,7 @@ export function useKeyboard(actions: KeyboardNavActions = {}): void {
         if (
           bound &&
           isRemappable(bound) &&
-          !isReservedChord({ key: e.key.length === 1 ? e.key.toLowerCase() : e.key, ctrl: e.ctrlKey, alt: e.altKey, shift: e.shiftKey })
+          !isReservedChord({ key: chordKey(e), ctrl: e.ctrlKey, alt: e.altKey, shift: e.shiftKey })
         ) {
           if (!listVisible && isListOnlyCommand(bound)) {
             e.preventDefault()

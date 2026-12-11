@@ -363,7 +363,8 @@ test.describe('second walkthrough findings', () => {
     expect(onChrome).toBe(false)
   })
 
-  test('a lone Alt opens the menu bar from the keyboard', async () => {
+  test('a lone Alt opens the menu bar from the keyboard (not on Linux, see text-and-archive)', async () => {
+    test.skip(process.platform === 'linux', 'Linux desktops take Alt+F5 / Alt+F7: a lone Alt does nothing there')
     s = await start()
     await s.page.keyboard.press('Alt')
     const focused = await s.page.evaluate(() => document.activeElement?.closest('[role="menubar"]') !== null)

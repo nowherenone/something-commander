@@ -141,9 +141,41 @@ export function formatChord(b: Pick<Keybinding, 'key' | 'ctrl' | 'alt' | 'shift'
   return [b.ctrl && 'Ctrl', b.alt && 'Alt', b.shift && 'Shift', key].filter(Boolean).join('+')
 }
 
-/** The first chord bound to an action, formatted — or '' when unbound. */
-export function chordFor(actionId: string, bindings: ReadonlyArray<Keybinding>): string {
-  const b = bindings.find((x) => x.action === actionId)
+/**
+ * Chords that Linux desktops (GNOME, Cinnamon, MATE, Xfce, KDE) bind to the
+ * window manager by default: the key press never reaches the app, only the
+ * Alt around it does. (Alt+F9 minimizes on MATE and Xfce.)
+ */
+const LINUX_DESKTOP_CHORDS = new Set([
+  'Alt+F1', 'Alt+F2', 'Alt+F3', 'Alt+F4', 'Alt+F5', 'Alt+F6', 'Alt+F7', 'Alt+F8', 'Alt+F9', 'Alt+F10',
+  'Alt+Space', 'Alt+Esc', 'Alt+Tab'
+])
+
+export function isLinuxDesktop(): boolean {
+  const p = (typeof navigator !== 'undefined' && navigator.platform) || ''
+  return p.startsWith('Linux')
+}
+
+/** Whether the desktop is likely to take this chord before the app sees it. */
+export function desktopTakesChord(
+  b: Pick<Keybinding, 'key' | 'ctrl' | 'alt' | 'shift'>,
+  linux: boolean = isLinuxDesktop()
+): boolean {
+  return linux && LINUX_DESKTOP_CHORDS.has(formatChord(b))
+}
+
+/**
+ * The chord to show for an action, formatted — or '' when unbound. The first
+ * binding wins, except that one the desktop swallows gives way to another
+ * binding of the same action that actually reaches the app.
+ */
+export function chordFor(
+  actionId: string,
+  bindings: ReadonlyArray<Keybinding>,
+  linux: boolean = isLinuxDesktop()
+): string {
+  const all = bindings.filter((x) => x.action === actionId)
+  const b = all.find((x) => !desktopTakesChord(x, linux)) ?? all[0]
   return b ? formatChord(b) : ''
 }
 

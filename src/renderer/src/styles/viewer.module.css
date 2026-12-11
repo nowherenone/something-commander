@@ -140,3 +140,27 @@
   max-height: 100%;
   object-fit: contain;
 }
+
+.goToLine {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  flex-shrink: 0;
+  color: var(--text-secondary);
+}
+
+.flash {
+  flex-shrink: 0;
+  color: var(--success);
+}
+
+.modeBtn:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.modeBtnToggle[aria-pressed='true'] {
+  border-color: var(--accent);
+  color: var(--text-primary);
+  background: var(--accent-tint);
+}

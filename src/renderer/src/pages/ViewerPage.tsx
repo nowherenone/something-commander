@@ -1,8 +1,11 @@
 import React, { useEffect, useState, useCallback, useRef } from 'react'
+import { flushSync } from 'react-dom'
 import { formatSize } from '../utils/format'
 import { useSizeFormat } from '../stores/settings-store'
 import { bytesToHex, bytesToText, formatHexLines } from '../utils/hex'
-import { FileContentView } from '../components/FileContentView'
+import { FileContentView, type FileContentApi } from '../components/FileContentView'
+import { GoToLine } from '../components/GoToLine'
+import { useWordWrap } from '../hooks/useWordWrap'
 import { useEscapeKey } from '../hooks/useEscapeKey'
 import { friendlyError } from '../utils/friendly-error'
 import { parseEditorPath } from '../utils/editor-path'
@@ -11,7 +14,8 @@ import {
   entryContentBytes,
   countLines,
   displayFilePath,
-  findMatchingLines,
+  findMatches,
+  MATCH_LIMIT,
   imageMimeType,
   lineCountLabel,
   statusSize,
@@ -25,6 +29,8 @@ const LOAD_CHUNK = 1024 * 1024 // 1MB per on-demand load
 const LINE_HEIGHT = 18
 /** Hex view and the text view of a binary file cover this much of the file. */
 const RAW_VIEW_LIMIT = 512 * 1024
+/** Ctrl+A in a file still loading reads on up to this much before selecting. */
+const SELECT_ALL_LIMIT = 64 * 1024 * 1024
 /** Pictures larger than this are not decoded (they would freeze the window). */
 const IMAGE_LIMIT = 32 * 1024 * 1024
 
@@ -54,6 +60,17 @@ export function ViewerPage({ filePath, fileName }: ViewerPageProps): React.JSX.E
   const [currentMatch, setCurrentMatch] = useState(-1)
   const imageMime = imageMimeType(fileName || filePath)
   const searchInputRef = useRef<HTMLInputElement>(null)
+  const [wrap, , toggleWrap] = useWordWrap()
+  const [gotoOpen, setGotoOpen] = useState(false)
+  /** A short note in the status bar ("Copied 12 lines"). */
+  const [flash, setFlash] = useState<string | null>(null)
+  const flashTimer = useRef<number | undefined>(undefined)
+  const showFlash = useCallback((text: string) => {
+    setFlash(text)
+    window.clearTimeout(flashTimer.current)
+    flashTimer.current = window.setTimeout(() => setFlash(null), 2500)
+  }, [])
+  const contentApi = useRef<FileContentApi | null>(null)
 
   // The window title is the file being viewed, not the app name.
   useEffect(() => {
@@ -271,10 +288,15 @@ export function ViewerPage({ filePath, fileName }: ViewerPageProps): React.JSX.E
   const rootRef = useRef<HTMLDivElement>(null)
   const scrollRef = useRef<HTMLDivElement | null>(null)
 
-  // Esc closes the viewer in ONE press, wherever the focus is.
-  useEscapeKey(() => {
-    window.close()
-  }, { capture: true })
+  // Esc closes the viewer in ONE press, wherever the focus is — except that
+  // it first closes the Go-to-line box when that is open.
+  const onEscape = useCallback(() => {
+    if (gotoOpen) {
+      setGotoOpen(false)
+      rootRef.current?.focus()
+    } else window.close()
+  }, [gotoOpen])
+  useEscapeKey(onEscape, { capture: true })
 
   // Focus root on mount so Escape works without clicking
   useEffect(() => {
@@ -288,16 +310,13 @@ export function ViewerPage({ filePath, fileName }: ViewerPageProps): React.JSX.E
   // ── Search: highlight, count, and step through the matches ──
   const textSearch = viewMode !== 'image'
   const matches = React.useMemo(
-    () => (textSearch ? findMatchingLines(shownLines, searchText) : []),
+    () => (textSearch ? findMatches(shownLines, searchText) : []),
     [shownLines, searchText, textSearch]
   )
   const moreToLoad = !showingAlt && !isBinary && !allLoadedRef.current
 
-  const scrollToLine = useCallback((line: number) => {
-    const el = scrollRef.current
-    if (!el) return
-    const top = line * LINE_HEIGHT - Math.max(0, (el.clientHeight || 600) / 3)
-    el.scrollTop = Math.max(0, top)
+  const scrollToMatch = useCallback((m: { line: number; offset: number }) => {
+    contentApi.current?.scrollToPos(m)
   }, [])
 
   // A new search term starts at the first match from where the view is.
@@ -306,17 +325,17 @@ export function ViewerPage({ filePath, fileName }: ViewerPageProps): React.JSX.E
       setCurrentMatch(-1)
       return
     }
-    const found = findMatchingLines(shownLinesRef.current, searchText)
-    const fromLine = Math.floor((scrollRef.current?.scrollTop ?? 0) / LINE_HEIGHT)
-    const idx = stepMatch(found, -1, 1, fromLine)
+    const found = findMatches(shownLinesRef.current, searchText)
+    const fromLine = contentApi.current?.firstVisibleLine() ?? 0
+    const idx = stepMatch(found.map((m) => m.line), -1, 1, fromLine)
     setCurrentMatch(idx)
-    if (idx >= 0) scrollToLine(found[idx])
-  }, [searchText, viewMode, scrollToLine])
+    if (idx >= 0) scrollToMatch(found[idx])
+  }, [searchText, viewMode, scrollToMatch])
 
   const goToMatch = useCallback(
     async (direction: 1 | -1) => {
       if (!searchText || !textSearch) return
-      let found = findMatchingLines(shownLinesRef.current, searchText)
+      let found = findMatches(shownLinesRef.current, searchText)
       const atEnd = currentMatch >= found.length - 1
       // Going forward past the last loaded match of a big file: read on
       // until the next match turns up or the file ends.
@@ -324,20 +343,53 @@ export function ViewerPage({ filePath, fileName }: ViewerPageProps): React.JSX.E
         const before = found.length
         for (let guard = 0; guard < 4096 && !allLoadedRef.current; guard++) {
           await loadMore()
-          found = findMatchingLines(linesRef.current, searchText)
+          found = findMatches(linesRef.current, searchText)
           if (found.length > before) break
         }
       }
-      const idx = stepMatch(found, currentMatch, direction)
+      const idx = stepMatch(found.map((m) => m.line), currentMatch, direction)
       setCurrentMatch(idx)
-      if (idx >= 0) scrollToLine(found[idx])
+      if (idx >= 0) scrollToMatch(found[idx])
     },
-    [searchText, textSearch, currentMatch, showingAlt, loadMore, scrollToLine]
+    [searchText, textSearch, currentMatch, showingAlt, loadMore, scrollToMatch]
+  )
+
+  /** Ctrl+A: the whole file — reading on first if it is still loading. */
+  const selectAll = useCallback(async () => {
+    if (!showingAlt && !isBinaryRef.current && !allLoadedRef.current) {
+      if (fileSizeRef.current > SELECT_ALL_LIMIT) {
+        showFlash(`Selected the loaded part — the file is over ${formatSize(SELECT_ALL_LIMIT, sizeFormat)}`)
+      } else {
+        showFlash('Reading the rest of the file…')
+        for (let guard = 0; guard < 4096 && !allLoadedRef.current; guard++) await loadMore()
+      }
+    }
+    contentApi.current?.selectAll()
+    showFlash(`Selected ${countLines(shownLinesRef.current).toLocaleString()} lines — Ctrl+C copies`)
+  }, [showingAlt, loadMore, showFlash, sizeFormat])
+
+  const goToLine = useCallback(
+    async (line: number) => {
+      setGotoOpen(false)
+      // A line past what is loaded: read on until it is there.
+      for (let guard = 0; guard < 4096 && line > linesRef.current.length && !allLoadedRef.current && !showingAlt; guard++) {
+        await loadMore()
+      }
+      contentApi.current?.scrollToLine(Math.min(line, shownLinesRef.current.length) - 1)
+      rootRef.current?.focus()
+    },
+    [loadMore, showingAlt]
   )
 
   // Keyboard: scrolling, search stepping, q to close.
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent): void => {
+      // Ctrl+G: go to line (text and hex views)
+      if (e.ctrlKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'g' && viewMode !== 'image') {
+        e.preventDefault()
+        flushSync(() => setGotoOpen(true))
+        return
+      }
       // Ctrl+F focuses the search box from anywhere
       if (e.ctrlKey && e.key.toLowerCase() === 'f') {
         e.preventDefault()
@@ -373,6 +425,37 @@ export function ViewerPage({ filePath, fileName }: ViewerPageProps): React.JSX.E
         e.preventDefault()
         window.close()
         return
+      }
+      // w: wrap long lines on / off
+      if (e.key.toLowerCase() === 'w' && !e.ctrlKey && !e.altKey && !e.metaKey && viewMode === 'text') {
+        e.preventDefault()
+        toggleWrap()
+        return
+      }
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && viewMode !== 'image') {
+        const k = e.key.toLowerCase()
+        if (k === 'a') {
+          e.preventDefault()
+          void selectAll()
+          return
+        }
+        if (k === 'c' || k === 'insert') {
+          // The copy itself is the browser's (FileContentView fills the
+          // clipboard); this only says what happened.
+          const text = contentApi.current?.selectedText() ?? ''
+          if (!text) showFlash('Nothing selected — drag over the text, or Ctrl+A for all')
+          else {
+            const n = text.split('\n').length
+            // "a line\n" is one line, not two.
+            const lineCount = text.endsWith('\n') ? n - 1 : n
+            showFlash(
+              lineCount > 1
+                ? `Copied ${lineCount.toLocaleString()} lines`
+                : `Copied ${Array.from(text).length.toLocaleString()} characters`
+            )
+          }
+          return
+        }
       }
 
       const container = scrollRef.current
@@ -429,7 +512,7 @@ export function ViewerPage({ filePath, fileName }: ViewerPageProps): React.JSX.E
     // Capture phase so this runs before the focused content view's own handler.
     window.addEventListener('keydown', handleKeyDown, true)
     return () => window.removeEventListener('keydown', handleKeyDown, true)
-  }, [goToMatch])
+  }, [goToMatch, viewMode, toggleWrap, selectAll, showFlash])
 
   const shownTotal = showingAlt ? shownLines.length : estimatedTotalLines
   const lineCount = showingAlt || allLoadedRef.current ? countLines(shownLines) : shownTotal
@@ -442,7 +525,7 @@ export function ViewerPage({ filePath, fileName }: ViewerPageProps): React.JSX.E
     ? ''
     : matches.length === 0
       ? moreToLoad ? 'No matches yet' : 'No matches'
-      : `${currentMatch >= 0 ? currentMatch + 1 : '–'} / ${matches.length.toLocaleString()}${moreToLoad ? '+' : ''}`
+      : `${currentMatch >= 0 ? currentMatch + 1 : '–'} / ${matches.length.toLocaleString()}${moreToLoad || matches.length >= MATCH_LIMIT ? '+' : ''}`
   const prettyPath = displayFilePath(filePath)
 
   return (
@@ -480,9 +563,12 @@ export function ViewerPage({ filePath, fileName }: ViewerPageProps): React.JSX.E
         <FileContentView
           lines={shownLines}
           totalLines={shownTotal || undefined}
-          searchText={searchText}
-          showLineNumbers={true}
+          searchText={textSearch ? searchText : ''}
+          currentMatch={matches[currentMatch] ?? null}
+          showLineNumbers={!hexShown}
           lineHeight={LINE_HEIGHT}
+          wrap={wrap && viewMode === 'text'}
+          apiRef={contentApi}
           onNearEnd={showingAlt ? undefined : loadMore}
           scrollRef={scrollRef}
         />
@@ -501,6 +587,20 @@ export function ViewerPage({ filePath, fileName }: ViewerPageProps): React.JSX.E
           {cappedNote}
         </span>
         <div className={styles.statusControls}>
+          {flash && (
+            <span className={styles.flash} role="status" data-testid="viewer-flash">
+              {flash}
+            </span>
+          )}
+          {gotoOpen && (
+            <GoToLine
+              maxLine={Math.max(1, lineCount)}
+              more={!showingAlt && !allLoadedRef.current}
+              bytesPerLine={hexShown ? 16 : undefined}
+              onGo={(n) => void goToLine(n)}
+              onClose={() => setGotoOpen(false)}
+            />
+          )}
           {matchLabel && (
             <span className={styles.matchCount} data-testid="viewer-match-count">
               {matchLabel}
@@ -516,6 +616,17 @@ export function ViewerPage({ filePath, fileName }: ViewerPageProps): React.JSX.E
             className={styles.searchInput}
             disabled={!textSearch}
           />
+          {viewMode === 'text' && (
+            <button
+              onClick={toggleWrap}
+              className={`${styles.modeBtn} ${styles.modeBtnToggle}`}
+              aria-pressed={wrap}
+              title="Wrap long lines (W)"
+              data-testid="viewer-wrap"
+            >
+              Wrap
+            </button>
+          )}
           {imageMime && (
             <button
               onClick={() => setViewMode('image')}
@@ -539,7 +650,10 @@ export function ViewerPage({ filePath, fileName }: ViewerPageProps): React.JSX.E
           >
             Hex
           </button>
-          <span className={styles.statusHint}>Esc close</span>
+          <span className={styles.statusHint}>
+            {viewMode === 'text' ? 'W wrap · ' : ''}
+            {viewMode !== 'image' ? 'Ctrl+G go to · ' : ''}Esc close
+          </span>
         </div>
       </div>
     </div>

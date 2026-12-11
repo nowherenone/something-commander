@@ -96,6 +96,11 @@ describe('style contracts', () => {
     expect(rule(sheet, ':global(body:has([data-command-line])) .container')).toMatch(/--commandline-height/)
   })
 
+  it('selected rows carry no leading edge bar (the user asked for it gone)', () => {
+    const sheet = css('file-list.module.css')
+    expect(sheet).not.toMatch(/inset\s+\d+px\s+0\s+0\s+var\(--mark-selected\)/)
+  })
+
   it('zebra striping is by listing index, not DOM position (rows are windowed)', () => {
     const sheet = css('file-list.module.css')
     expect(sheet).not.toMatch(/\.entryRow:nth-child/)
@@ -104,7 +109,7 @@ describe('style contracts', () => {
 
   it('a selected row under the cursor carries the selection mark in every theme', () => {
     const sheet = css('file-list.module.css')
-    expect(rule(sheet, '.entryRow.cursor.selected')).toMatch(/--mark-selected/)
+    expect(rule(sheet, '.entryRow.cursor.selected')).toMatch(/--bg-cursor-selected/)
     expect(rule(sheet, '.entryRow.cursor.selected .fileName')).toMatch(/--mark-selected-text/)
     const vars = css('variables.css')
     // Base (dark) + light + monokai + classic each define both tokens.
