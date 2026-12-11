@@ -137,6 +137,34 @@ app.whenReady().then(async () => {
   // The app is a single page: nothing should ever navigate a window away
   // (a file dropped outside a drop target would otherwise replace the UI
   // with that file). Dev-server reloads of the same origin stay allowed.
+  // Right-click on text: Electron shows nothing by default. Text fields get
+  // Cut / Copy / Paste / Select All, selected text elsewhere (the viewer,
+  // quick view) gets Copy. The app's own menus (file rows) call
+  // preventDefault in the page, which keeps this one from opening.
+  app.on('web-contents-created', (_, contents) => {
+    contents.on('context-menu', (_e, params) => {
+      const { editFlags, isEditable, selectionText } = params
+      const items: Electron.MenuItemConstructorOptions[] = []
+      if (isEditable) {
+        items.push(
+          { role: 'undo', enabled: editFlags.canUndo },
+          { role: 'redo', enabled: editFlags.canRedo },
+          { type: 'separator' },
+          { role: 'cut', enabled: editFlags.canCut },
+          { role: 'copy', enabled: editFlags.canCopy },
+          { role: 'paste', enabled: editFlags.canPaste },
+          { type: 'separator' },
+          { role: 'selectAll', enabled: editFlags.canSelectAll }
+        )
+      } else if (selectionText.trim()) {
+        items.push({ role: 'copy' })
+      }
+      if (items.length === 0) return
+      const win = BrowserWindow.fromWebContents(contents)
+      Menu.buildFromTemplate(items).popup(win ? { window: win } : undefined)
+    })
+  })
+
   app.on('web-contents-created', (_, contents) => {
     contents.on('will-navigate', (event, url) => {
       const devUrl = is.dev ? process.env['ELECTRON_RENDERER_URL'] : undefined

@@ -65,6 +65,29 @@ export function findMatchingLines(lines: readonly string[], needle: string): num
   return out
 }
 
+/** One occurrence of a search term: logical line and offset in it. */
+export interface TextMatch {
+  line: number
+  offset: number
+}
+
+/** Matches past this many are not listed (the count shows "+"). */
+export const MATCH_LIMIT = 100_000
+
+/** Every occurrence of `needle` (case-insensitive, not overlapping), in order. */
+export function findMatches(lines: readonly string[], needle: string, limit = MATCH_LIMIT): TextMatch[] {
+  if (!needle) return []
+  const n = needle.toLowerCase()
+  const out: TextMatch[] = []
+  for (let l = 0; l < lines.length && out.length < limit; l++) {
+    const hay = lines[l].toLowerCase()
+    for (let i = hay.indexOf(n); i >= 0 && out.length < limit; i = hay.indexOf(n, i + n.length)) {
+      out.push({ line: l, offset: i })
+    }
+  }
+  return out
+}
+
 /**
  * Which match to show next. `from` is the line the view is at; `current` the
  * match shown now (-1 = none). Wraps around at either end.

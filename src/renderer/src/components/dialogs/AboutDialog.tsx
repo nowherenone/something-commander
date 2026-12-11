@@ -23,9 +23,10 @@ const HELP_ROWS: ReadonlyArray<{ actions: readonly string[]; fixed?: string; des
   { actions: [], fixed: 'Tab', desc: 'Switch panel' },
   { actions: [], fixed: 'Space / Insert', desc: 'Select files' },
   { actions: ['copyNames'], desc: 'Copy selected names' },
+  { actions: ['pack', 'unpack'], desc: 'Pack to ZIP / Unpack' },
   { actions: ['search'], desc: 'Search' },
   { actions: ['commandPalette'], desc: 'Command palette (every command)' },
-  { actions: [], fixed: 'Alt', desc: 'Menu bar (or Alt + first letter of a menu)' }
+  { actions: [], fixed: 'Alt+F / M / V / T', desc: 'Open a menu' }
 ]
 
 /** The help table for the given bindings: [keys, description] rows. */

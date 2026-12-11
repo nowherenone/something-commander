@@ -149,41 +149,25 @@
   color: color-mix(in srgb, var(--text-selected) 85%, transparent);
 }
 
-/* Cursor on a selected row: it must not read as a plain cursor row. The row
-   keeps the cursor bar but carries the selection mark — a bar in the theme's
-   selection-mark colour on the leading edge and the name in that colour. */
+/* Cursor on a selected row: it must not read as a plain cursor row. It
+   takes the selected-cursor background and the name in the theme's
+   selection-mark colour — no edge bars or outlines. */
 .entryRow.cursor.selected {
   background: var(--bg-cursor-selected);
   color: var(--text-cursor);
-  box-shadow:
-    inset 4px 0 0 var(--mark-selected),
-    inset 0 0 0 1px var(--mark-selected);
 }
 
 .entryRow.cursor.selected .fileName {
   color: var(--mark-selected-text);
   font-weight: var(--font-weight-semibold);
-  text-decoration: underline;
-  text-decoration-thickness: 1px;
-  text-underline-offset: 3px;
 }
 
-/* Selected rows away from the cursor get the same leading mark, so the
-   selection reads as one family whether or not the cursor sits on it. */
-.entryRow.selected:not(.cursor) {
-  box-shadow: inset 4px 0 0 var(--mark-selected);
-}
-
-.entryRow.cursorInactive.selected {
-  box-shadow:
-    inset 4px 0 0 var(--mark-selected),
-    inset 0 0 0 1px var(--border-subtle);
-}
-
+/* The whole row carries the mark colour, so "cursor on a selected file"
+   reads at a glance even where the two cursor backgrounds are close. */
 .entryRow.cursor.selected .colExt,
 .entryRow.cursor.selected .colSize,
 .entryRow.cursor.selected .colDate {
-  color: color-mix(in srgb, var(--text-cursor) 82%, transparent);
+  color: color-mix(in srgb, var(--mark-selected-text) 85%, transparent);
 }
 
 /* A run of highlighted rows reads as one block: square the inner corners. */

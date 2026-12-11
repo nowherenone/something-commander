@@ -362,7 +362,7 @@
   --mark-selected-text: #aa0000;
   --text-cursor: #000000;
   --bg-hover: color-mix(in srgb, #55ffff 14%, transparent);
-  --bg-cursor-inactive: #000077;
+  --bg-cursor-inactive: #005555;
   --bg-input: #000077;
   --bg-bar: #00aaaa;
   --bg-bar-hover: color-mix(in srgb, #000000 18%, transparent);

@@ -457,7 +457,15 @@ export function useFileOperations() {
       return
     }
 
-    const baseName = selected.length === 1 ? getBaseName(selected[0].name) : 'archive'
+    // Several files are named after the folder they come from, like most
+    // archivers do; 'archive' only when that folder has no usable name.
+    const folderName =
+      (tab.locationId ?? '')
+        .split(/::|[/\\]/)
+        .filter((seg) => seg && !seg.endsWith(':')) // not "C:"
+        .pop()
+        ?.replace(/\.(zip|tar|tgz|tar\.gz|7z)$/i, '') || 'archive'
+    const baseName = selected.length === 1 ? getBaseName(selected[0].name) : folderName
     const loc = destTab.locationId.replace(/[/\\]$/, '')
     const sep = loc.includes('/') && !loc.includes('\\') ? '/' : '\\'
     const defaultArchivePath = loc + sep + baseName + '.zip'

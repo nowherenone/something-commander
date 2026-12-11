@@ -1,8 +1,8 @@
 import React, { useState, useCallback, useEffect, useRef } from 'react'
 import { useAppStore } from '../../stores/app-store'
 import { useSettingsStore } from '../../stores/settings-store'
-import { useKeybindingsStore } from '../../stores/keybindings-store'
-import { chordFor, isListOnlyCommand } from '../../commands/catalog'
+import { useKeybindingsStore, chordKey } from '../../stores/keybindings-store'
+import { chordFor, isLinuxDesktop, isListOnlyCommand } from '../../commands/catalog'
 import {
   useUpdateStore,
   updateBadgeTitle,
@@ -143,6 +143,16 @@ export function createAltTapTracker(): {
       armed = false
     }
   }
+}
+
+/**
+ * Whether a lone Alt tap puts the keyboard on the menu bar. Windows only:
+ * Linux desktops take Alt+F5, Alt+F7… for the window manager, so the app sees
+ * just the Alt of those chords — and a menu that popped open every time
+ * someone tried to pack a file. Alt+F / M / V / T still open the menus.
+ */
+export function altTapOpensMenu(linux: boolean = isLinuxDesktop()): boolean {
+  return !linux
 }
 
 /** The menu an Alt+letter mnemonic opens (first letter of its label), or null. */
@@ -368,7 +378,7 @@ export function MenuBar({ onAction }: MenuBarProps): React.JSX.Element {
 
   /**
    * Keyboard access to the bar (no mouse needed):
-   *  - tap Alt alone → focus "File" (tap again, or Esc, gives the keyboard
+   *  - tap Alt alone (not on Linux, see altTapOpensMenu) → focus "File" (tap again, or Esc, gives the keyboard
    *    back to the panels); then ←/→ move, ↓ / Enter open;
    *  - Alt+F / M / V / T opens that menu directly, unless the chord is bound
    *    to a command.
@@ -381,7 +391,7 @@ export function MenuBar({ onAction }: MenuBarProps): React.JSX.Element {
       if (!e.altKey || e.ctrlKey || e.metaKey || e.key === 'Alt') return
       if (e.getModifierState?.('AltGraph')) return
       if (isModalOpen()) return
-      const label = menuForMnemonic(e.key)
+      const label = menuForMnemonic(chordKey(e))
       if (!label || useKeybindingsStore.getState().matchAction(e)) return
       e.preventDefault()
       e.stopPropagation()
@@ -390,7 +400,7 @@ export function MenuBar({ onAction }: MenuBarProps): React.JSX.Element {
       menuButtonRefs.current[label]?.focus()
     }
     const onKeyUp = (e: KeyboardEvent): void => {
-      if (!alt.keyUp(e)) return
+      if (!alt.keyUp(e) || !altTapOpensMenu()) return
       e.preventDefault()
       if (isModalOpen()) return
       const bar = barRef.current

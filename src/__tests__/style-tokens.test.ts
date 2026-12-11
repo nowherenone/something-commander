@@ -236,7 +236,8 @@ describe('style design tokens (shipped CSS)', () => {
     expect(panels).toContain('var(--statusbar-height)')
     // No inactive-panel dimming (old style used opacity: 0.85 on .panel)
     expect(panels).not.toMatch(/\.panel\s*\{[^}]*opacity:\s*0\./)
-    expect(panels).toContain('inset 2px 0 0 0 var(--accent)')
+    // The active panel has no accent rail down its edge (removed on request).
+    expect(panels).not.toMatch(/inset 2px 0 0 0 var\(--accent\)/)
     expect(panels).toContain('var(--border-subtle)')
 
     const dialogs = readStyle('dialogs.module.css')
