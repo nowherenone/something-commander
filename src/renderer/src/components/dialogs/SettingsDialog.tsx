@@ -12,6 +12,7 @@ import { KeybindingsEditor } from './KeybindingsEditor'
 import { Modal } from '../primitives/Modal'
 import { showToast } from '../layout/Toast'
 import { usePanelStore } from '../../stores/panel-store'
+import { rendererPlatform } from '../../commands/cmdline-commands'
 import { runUpdateCheck } from '../../utils/update-notifications'
 import { resolveCssVarColor } from '../../utils/resolve-color'
 import styles from '../../styles/dialogs.module.css'
@@ -377,6 +378,29 @@ export function SettingsDialog({ onClose }: SettingsDialogProps): React.JSX.Elem
 
               <div className={styles.settingsGroup}>
                 <div className={styles.settingsGroupTitle}>Command line</div>
+                <label className={styles.settingsRow}>
+                  <span className={styles.settingsLabel}>Run commands in</span>
+                  <select
+                    className={styles.settingsSelect}
+                    value={settings.commandTarget}
+                    onChange={(e) => update({ commandTarget: e.target.value as 'terminal' | 'pane' })}
+                  >
+                    <option value="terminal">Terminal window</option>
+                    <option value="pane">Output pane</option>
+                  </select>
+                </label>
+                {settings.commandTarget === 'terminal' && rendererPlatform() !== 'win32' && (
+                  <label className={styles.settingsRow}>
+                    <span className={styles.settingsLabel}>Terminal</span>
+                    <input
+                      className={`${styles.settingsInput} ${styles.inputWide}`}
+                      value={settings.terminal}
+                      spellCheck={false}
+                      placeholder="Auto"
+                      onChange={(e) => update({ terminal: e.target.value })}
+                    />
+                  </label>
+                )}
                 <div className={styles.settingsRow}>
                   <span className={styles.settingsLabel}>Shell</span>
                   <input

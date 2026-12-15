@@ -38,6 +38,13 @@ const utilAPI = {
   runDetached: (command: string, cwd: string, shell?: string): Promise<{ success: boolean; error?: string }> =>
     ipcRenderer.invoke(IPC_CHANNELS.RUN_DETACHED, command, cwd, shell),
 
+  runInTerminal: (
+    command: string,
+    cwd: string,
+    opts?: { shell?: string; terminal?: string }
+  ): Promise<{ success: boolean; error?: string }> =>
+    ipcRenderer.invoke(IPC_CHANNELS.RUN_IN_TERMINAL, command, cwd, opts),
+
   readFileContent: (
     filePath: string,
     maxBytes?: number

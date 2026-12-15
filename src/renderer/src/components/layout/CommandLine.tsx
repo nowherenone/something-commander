@@ -309,6 +309,29 @@ export function CommandLine(): React.JSX.Element {
         return
       }
 
+      const { commandTarget, terminal } = useSettingsStore.getState()
+      if (commandTarget === 'terminal') {
+        setCommand('')
+        setView(null)
+        // "Each" is one window working through the files, not a window per file.
+        const text =
+          many.length > 0
+            ? many
+                .map((e) => {
+                  const x = expandPlaceholders(body, perFileContext(e), kind)
+                  return x.used.length > 0 ? x.text : `${body} ${quoteArg(e.name, kind)}`
+                })
+                .join(kind === 'cmd' ? ' & ' : '; ')
+            : parsed.command
+        const res = await window.api.util.runInTerminal(text, runCwd, { shell: shellOverride, terminal })
+        if (res.success) backToPanel()
+        else {
+          showMessage(text, res.error || 'Failed to start', true, 'Could not open a terminal')
+          focusInput()
+        }
+        return
+      }
+
       // Streaming run(s). Old output is replaced on every run.
       setCommand('')
       cancelRef.current = false

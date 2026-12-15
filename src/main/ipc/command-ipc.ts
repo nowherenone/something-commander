@@ -6,6 +6,7 @@ import * as path from 'path'
 import { IPC_CHANNELS } from '@shared/types/ipc-channels'
 import { CommandRunner, type StartOptions } from '../command-runner'
 import type { CmdPathCompletion } from '@shared/types/cmdline'
+import { runInTerminal } from '../terminal'
 import { buildShellInvocation, captureLoginEnv, commandEnv, listPathCommands, resolveShell, shellInfo } from '../shell-env'
 
 export const runner = new CommandRunner()
@@ -98,6 +99,11 @@ export function registerCommandIPC(): void {
   ipcMain.handle(IPC_CHANNELS.CMD_STOP, (_event, runId: string) => runner.stop(runId))
   ipcMain.handle(IPC_CHANNELS.RUN_DETACHED, (_event, command: string, cwd: string, shellOverride?: string) =>
     runDetached(command, cwd, shellOverride)
+  )
+  ipcMain.handle(
+    IPC_CHANNELS.RUN_IN_TERMINAL,
+    (_event, command: string, cwd: string, opts?: { shell?: string; terminal?: string }) =>
+      runInTerminal(command, cwd, opts)
   )
   ipcMain.handle(IPC_CHANNELS.CMD_COMPLETE_PATH, (_event, cwd: string, dirPart: string, base: string) =>
     completePath(cwd, dirPart, base)

@@ -67,6 +67,10 @@ export interface Settings {
   // Command line
   /** Blank = auto ($SHELL on macOS/Linux, pwsh → powershell on Windows). */
   shell: string
+  /** Where Enter runs a command: a new terminal window, or the docked output pane. */
+  commandTarget: 'terminal' | 'pane'
+  /** Terminal program. Blank = the system's default. Not used on Windows. */
+  terminal: string
   /** Height of the docked command output pane, px. */
   cmdlineOutputHeight: number
 
@@ -96,6 +100,8 @@ const DEFAULT_SETTINGS: Settings = {
   theme: 'dark',
   colorOverrides: {},
   shell: '',
+  commandTarget: 'terminal',
+  terminal: '',
   cmdlineOutputHeight: 220,
   autoCheckForUpdates: true,
   autoDownloadUpdates: true,

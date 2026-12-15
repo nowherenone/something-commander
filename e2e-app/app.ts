@@ -15,6 +15,22 @@ export interface Session {
   restart: () => Promise<Session>
 }
 
+/**
+ * Stands in for the user's terminal, so no test opens a window on the desktop.
+ * Called like xterm (`-e argv…`), it logs the folder and runs the command.
+ */
+function seedFakeTerminal(base: string): void {
+  const profile = path.join(base, 'profile')
+  const settings = path.join(profile, 'settings.json')
+  if (fs.existsSync(settings)) return
+  const terminal = path.join(base, 'fake-terminal')
+  fs.writeFileSync(terminal, `#!/bin/sh\npwd >> '${base}/terminal.log'\nshift\nexec "$@" >> '${base}/terminal.log' 2>&1\n`, {
+    mode: 0o755
+  })
+  fs.mkdirSync(profile, { recursive: true })
+  fs.writeFileSync(settings, JSON.stringify({ terminal, shell: '/bin/bash' }))
+}
+
 const ROOT = path.resolve(__dirname, '..')
 
 /** Launch the built app off-screen with a throwaway profile. */
@@ -24,6 +40,7 @@ export async function start(
   const base = opts.base ?? fs.mkdtempSync(path.join(os.tmpdir(), 'sc-app-'))
   const dir = path.join(base, 'files')
   fs.mkdirSync(dir, { recursive: true })
+  seedFakeTerminal(base)
   const launch = async (): Promise<{ app: ElectronApplication; page: Page }> => {
     const app = await _electron.launch({
       args: ['--no-sandbox', '--ozone-platform=headless', `--user-data-dir=${path.join(base, 'profile')}`, ROOT],
@@ -67,6 +84,32 @@ export async function start(
 
 export type Side = 'left' | 'right'
 const index = (side: Side): number => (side === 'left' ? 0 : 1)
+
+/**
+ * Drag a row of the left panel onto a row (or, with null, the background) the
+ * way the OS does: our native drag offers copy and link but never "move", and
+ * Chromium drops nothing when the page asks for an effect that is not offered.
+ */
+export async function nativeDrag(s: Session, from: string, files: string[], to: string | null, side: Side = 'left'): Promise<void> {
+  const { page, app } = s
+  await app.evaluate(({ ipcMain }) => ipcMain.removeAllListeners('util:nativeDragStart'))
+  const list = (p: Side): string => `[data-file-list="${p}"]`
+  const src = (await page.locator(`${list('left')} [data-entry-name="${from}"]`).boundingBox())!
+  const dst = (await page.locator(to === null ? list(side) : `${list(side)} [data-entry-name="${to}"]`).boundingBox())!
+  const x = dst.x + 80
+  const y = to === null ? dst.y + dst.height - 40 : dst.y + dst.height / 2
+  await page.mouse.move(src.x + 80, src.y + src.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(src.x + 95, src.y + src.height / 2 + 2, { steps: 4 })
+  const cdp = await page.context().newCDPSession(page)
+  const data = { items: [], files, dragOperationsMask: 1 | 2 }
+  for (const type of ['dragEnter', 'dragOver', 'dragOver'] as const) {
+    await cdp.send('Input.dispatchDragEvent', { type, x, y, data })
+  }
+  await cdp.send('Input.dispatchDragEvent', { type: 'drop', x, y, data })
+  await cdp.detach()
+  await page.mouse.up()
+}
 
 /** File names a panel shows, top to bottom ("..", then entries). */
 export function names(page: Page, side: Side = 'left'): Promise<string[]> {

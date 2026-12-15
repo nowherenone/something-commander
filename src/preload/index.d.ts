@@ -26,6 +26,12 @@ interface UtilAPI {
   calcFolderSize(folderPath: string): Promise<number>
   /** Start a command detached (no output, survives the app) — Shift+Enter. */
   runDetached(command: string, cwd: string, shell?: string): Promise<{ success: boolean; error?: string }>
+  /** Run a command in a new window of the user's terminal — Enter. */
+  runInTerminal(
+    command: string,
+    cwd: string,
+    opts?: { shell?: string; terminal?: string }
+  ): Promise<{ success: boolean; error?: string }>
   readFileContent(
     filePath: string,
     maxBytes?: number
