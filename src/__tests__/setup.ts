@@ -20,6 +20,7 @@ const mockPluginsApi = {
 const mockUtilApi = {
   calcFolderSize: vi.fn().mockResolvedValue(0),
   runDetached: vi.fn().mockResolvedValue({ success: true }),
+  runInTerminal: vi.fn().mockResolvedValue({ success: true }),
   readFileContent: vi.fn().mockResolvedValue({
     content: '',
     isBinary: false,

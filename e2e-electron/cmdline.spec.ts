@@ -7,7 +7,8 @@ import * as path from 'path'
  * Command line: Enter must not also activate the panel's cursor row, focus
  * stays in the input across a run, typing in the panel starts a command,
  * Ctrl+Enter pastes the cursor name, `cd` drives the panel, and history
- * survives a restart. Each run uses a throwaway HOME/userData.
+ * survives a restart. Each run uses a throwaway HOME/userData, with commands
+ * set to run in the output pane (the terminal window is covered in e2e-app).
  */
 
 const ROOT = path.resolve(__dirname, '..')
@@ -63,7 +64,9 @@ test.beforeAll(() => {
   fs.writeFileSync(path.join(smart, 'alpha-file.txt'), 'A\n')
   fs.writeFileSync(path.join(smart, 'beta.txt'), 'B\n')
   fs.writeFileSync(path.join(smart, 'gamma.txt'), 'C\n')
-  fs.mkdirSync(path.join(tmp, 'home', '.config'), { recursive: true })
+  const profile = path.join(tmp, 'home', '.config', 'something-commander')
+  fs.mkdirSync(profile, { recursive: true })
+  fs.writeFileSync(path.join(profile, 'settings.json'), JSON.stringify({ commandTarget: 'pane' }))
 })
 
 test.afterAll(() => {

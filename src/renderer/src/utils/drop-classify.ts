@@ -38,6 +38,20 @@ export function classifyDrop(
   return same ? 'internal' : 'external'
 }
 
+/**
+ * The drop effect to show for a wanted operation. Electron's native drag
+ * offers copy and link only, and Chromium cancels the drop — no `drop` event
+ * at all — when the effect is one the source does not offer. What the drop
+ * really does (move or copy) is decided when it lands, not by this value.
+ */
+export function allowedDropEffect(
+  wanted: 'copy' | 'move',
+  effectAllowed: DataTransfer['effectAllowed'] | undefined
+): 'copy' | 'move' {
+  if (wanted === 'copy') return 'copy'
+  return effectAllowed === 'copy' || effectAllowed === 'copyLink' ? 'copy' : 'move'
+}
+
 const PORTAL_PATH = /^\/run\/user\/\d+\/doc\/[^/]+\/([^/]+)$/
 
 function baseName(p: string): string {

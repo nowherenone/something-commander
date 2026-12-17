@@ -224,7 +224,8 @@ test.describe('editor', () => {
     await e.keyboard.type('200')
     await e.keyboard.press('Enter')
     await expect(e.getByText(/Ln 200, Col 1/)).toBeVisible()
-    expect(await scroller.evaluate((el) => el.scrollTop)).toBeGreaterThan(1000)
+    // The editor scrolls on the next frame, after the status bar has updated.
+    await expect.poll(() => scroller.evaluate((el) => el.scrollTop)).toBeGreaterThan(1000)
     // Typing goes into the text at the new place.
     await e.keyboard.type('X')
     await expect(ta.locator('.cm-line', { hasText: /^Xrow 200$/ })).toBeVisible()

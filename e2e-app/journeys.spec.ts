@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test'
 import * as fs from 'fs'
 import * as os from 'os'
 import * as path from 'path'
-import { start, names, cursor, selected, location, activePanel, cd, goTo, tree, type Session } from './app'
+import { start, names, cursor, selected, location, activePanel, cd, goTo, nativeDrag, tree, type Session } from './app'
 
 /**
  * Things a person does in the first minutes with the app, checked by what the
@@ -60,6 +60,77 @@ test.describe('panel stays in step with the disk', () => {
     await s.page.keyboard.type('touch made-by-shell.txt')
     await s.page.keyboard.press('Enter')
     await expectNames('left', ['..', 'made-by-shell.txt'])
+  })
+})
+
+test.describe('dragging files', () => {
+  const setUp = async (): Promise<string[]> => {
+    s = await start()
+    fs.mkdirSync(path.join(s.dir, 'work', 'target'), { recursive: true })
+    const work = path.join(s.dir, 'work')
+    for (const n of ['a.txt', 'b.txt', 'c.txt']) fs.writeFileSync(path.join(work, n), n)
+    await cd(s.page, work)
+    for (const n of ['a.txt', 'b.txt']) {
+      await s.page.locator(`[data-file-list="left"] [data-entry-name="${n}"]`).click({ modifiers: ['Control'] })
+    }
+    expect(await selected(s.page)).toEqual(['a.txt', 'b.txt'])
+    return ['a.txt', 'b.txt'].map((n) => path.join(work, n))
+  }
+
+  test('several selected files onto a folder in the same panel moves them there', async () => {
+    const files = await setUp()
+    await nativeDrag(s, 'a.txt', files, 'target')
+    await expect(s.page.getByRole('dialog')).toBeVisible()
+    await s.page.keyboard.press('Enter')
+    await expectNames('left', ['..', 'target', 'c.txt'])
+    expect(tree(s.dir)).toEqual(['work/', 'work/c.txt', 'work/target/', 'work/target/a.txt', 'work/target/b.txt'])
+  })
+
+  test('several selected files onto ".." moves them to the parent folder', async () => {
+    const files = await setUp()
+    await nativeDrag(s, 'a.txt', files, '..')
+    await expect(s.page.getByRole('dialog')).toBeVisible()
+    await s.page.keyboard.press('Enter')
+    await expectNames('left', ['..', 'target', 'c.txt'])
+    expect(tree(s.dir)).toEqual(['a.txt', 'b.txt', 'work/', 'work/c.txt', 'work/target/'])
+  })
+
+  test('a drop on the other panel asks to move there', async () => {
+    const files = await setUp()
+    await nativeDrag(s, 'a.txt', files, null, 'right')
+    await expect(s.page.getByRole('dialog')).toContainText(/move/i)
+    await s.page.keyboard.press('Escape') // the right panel is the real home folder
+  })
+})
+
+test.describe('command line', () => {
+  const log = (): string => {
+    try {
+      return fs.readFileSync(path.join(path.dirname(s.dir), 'terminal.log'), 'utf8')
+    } catch {
+      return ''
+    }
+  }
+
+  test('Enter opens the terminal in the panel folder, not the output pane', async () => {
+    s = await start()
+    await cd(s.page, s.dir)
+    await s.page.keyboard.type('echo "it works: $((6*7))"')
+    await s.page.keyboard.press('Enter')
+    await expect.poll(log).toContain('it works: 42')
+    expect(log().split('\n')[0]).toBe(s.dir)
+    await expect(s.page.getByTestId('cmdline-output')).toHaveCount(0)
+    await expect(s.page.locator('[data-cmdline-input]')).toHaveValue('')
+  })
+
+  test('a terminal that does not exist is reported', async () => {
+    s = await start()
+    await s.page.evaluate(() => window.api.store.set('settings', { terminal: 'no-such-terminal' }))
+    s = await s.restart()
+    await cd(s.page, s.dir)
+    await s.page.keyboard.type('ls')
+    await s.page.keyboard.press('Enter')
+    await expect(s.page.getByTestId('cmdline-output')).toContainText('"no-such-terminal" was not found')
   })
 })
 

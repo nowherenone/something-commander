@@ -11,7 +11,7 @@ import { useOperationsStore } from '../../stores/operations-store'
 import { dispatchCommand } from '../../commands/registry'
 import { showToast } from '../../components/layout/Toast'
 import { wouldCopyIntoSelf } from '../../utils/entry-helpers'
-import { classifyDrop, resolveRowDropTarget } from '../../utils/drop-classify'
+import { allowedDropEffect, classifyDrop, resolveRowDropTarget } from '../../utils/drop-classify'
 import { computeWindow, scrollTopForIndex } from '../../utils/list-window'
 import styles from '../../styles/file-list.module.css'
 
@@ -200,6 +200,9 @@ export function FileList({
     return { kind, paths }
   }, [])
 
+  // Also the dragenter handler: when the pointer crosses between two elements,
+  // Chromium sends only dragenter, and letting go right then drops nothing
+  // unless that event was accepted too.
   const handleDragOver = useCallback(
     (e: React.DragEvent) => {
       const dragState = useDragStore.getState()
@@ -213,15 +216,20 @@ export function FileList({
         // drag store left over from an earlier drag must not block the drop.
         e.preventDefault()
         const ownPanel = dragState.isDragging && dragState.dragSourcePanelId === panelId
-        e.dataTransfer.dropEffect = !dragState.isDragging || ownPanel || e.ctrlKey ? 'copy' : 'move'
+        e.dataTransfer.dropEffect = allowedDropEffect(
+          !dragState.isDragging || ownPanel || e.ctrlKey ? 'copy' : 'move',
+          e.dataTransfer.effectAllowed
+        )
         if (!dragState.isDragging) useDragStore.getState().setExternalDrag(true)
-        if (!ownPanel) useDragStore.getState().setDropTarget(panelId)
+        // Over its own folder's background a drop does nothing: promise nothing.
+        useDragStore.getState().setDropTarget(ownPanel ? null : panelId)
         return
       }
       if (dragState.dragSourcePanelId === panelId) {
         // Same panel: only folder-row drops are meaningful (handled per row);
         // dropping on the listing background would be a no-op move.
         e.dataTransfer.dropEffect = 'none'
+        useDragStore.getState().setDropTarget(null)
         return
       }
       e.preventDefault()
@@ -304,7 +312,10 @@ export function FileList({
       const crossDevice =
         !external &&
         usePanelStore.getState().getActiveTab(panelId).pluginId !== dragState.dragSourcePluginId
-      e.dataTransfer.dropEffect = external || crossDevice || e.ctrlKey ? 'copy' : 'move'
+      e.dataTransfer.dropEffect = allowedDropEffect(
+        external || crossDevice || e.ctrlKey ? 'copy' : 'move',
+        e.dataTransfer.effectAllowed
+      )
       if (external) useDragStore.getState().setExternalDrag(true)
       useDragStore.getState().setDropTarget(panelId)
       useDragStore.getState().setRowDropTarget(entry.id)
@@ -358,12 +369,15 @@ export function FileList({
   const handleDragLeave = useCallback(
     (e: React.DragEvent) => {
       if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+        // The panel being entered hears first and may already have claimed the drop.
+        const other = useDragStore.getState().dropTargetPanelId
+        if (other && other !== panelId) return
         useDragStore.getState().setDropTarget(null)
         useDragStore.getState().setRowDropTarget(null)
         useDragStore.getState().setExternalDrag(false)
       }
     },
-    []
+    [panelId]
   )
 
   /**
@@ -451,7 +465,7 @@ export function FileList({
 
   if (entries.length === 0) {
     return (
-      <div className={listClassName} onDragOver={handleDragOver} onDrop={(e) => handleDrop(e)} onDragLeave={handleDragLeave}>
+      <div className={listClassName} onDragEnter={handleDragOver} onDragOver={handleDragOver} onDrop={(e) => handleDrop(e)} onDragLeave={handleDragLeave}>
         {dropHint && <div className={styles.dropHint}>{dropHint}</div>}
         <div className={styles.empty}>Empty</div>
       </div>
@@ -510,6 +524,7 @@ export function FileList({
       data-file-list={panelId}
       data-row-count={entries.length}
       onScroll={handleScroll}
+      onDragEnter={handleDragOver}
       onDragOver={handleDragOver}
       onDrop={(e) => handleDrop(e)}
       onDragLeave={handleDragLeave}

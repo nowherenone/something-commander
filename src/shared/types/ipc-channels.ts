@@ -13,6 +13,7 @@ export const IPC_CHANNELS = {
   // Utility
   CALC_FOLDER_SIZE: 'util:calcFolderSize',
   RUN_DETACHED: 'util:runDetached',
+  RUN_IN_TERMINAL: 'util:runInTerminal',
   // Command line (streaming runs keyed by a renderer-chosen run id)
   CMD_START: 'cmd:start',
   CMD_STOP: 'cmd:stop',

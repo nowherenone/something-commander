@@ -181,6 +181,7 @@ export const EntryRow = React.memo(function EntryRow({
       draggable={canDrag}
       onDragStart={handleDragStart}
       onDragEnd={handleDragEnd}
+      onDragEnter={onRowDragOver ? (e) => onRowDragOver(entry, e) : undefined}
       onDragOver={onRowDragOver ? (e) => onRowDragOver(entry, e) : undefined}
       onDrop={onRowDrop ? (e) => onRowDrop(entry, e) : undefined}
       onDragLeave={onRowDragLeave ? (e) => onRowDragLeave(entry, e) : undefined}

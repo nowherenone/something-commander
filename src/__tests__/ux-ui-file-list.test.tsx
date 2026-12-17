@@ -336,6 +336,20 @@ describe('drops on rows', () => {
     expect(handler.mock.calls[0][0]).toMatchObject({ destinationLocationId: '/work/dir' })
   })
 
+  it('entering a row or the list accepts a native drag (crossing elements sends only dragenter)', () => {
+    seedTab('left', [entry('/work/dir/sub', true)])
+    const { container } = renderList([PARENT_ENTRY, entry('/work/dir/sub', true)])
+    useDragStore.getState().startDrag('left', [entry('/work/dir/a.txt')], 'local-filesystem', '/work/dir')
+    for (const target of ['[data-entry-name="sub"]', '[data-entry-name=".."]', '[data-file-list]']) {
+      const dataTransfer = { files: [], types: ['Files'], effectAllowed: 'copyLink', dropEffect: 'none' }
+      // fireEvent returns false when the handler called preventDefault().
+      expect(fireEvent.dragEnter(container.querySelector(target)!, { dataTransfer })).toBe(false)
+      expect(dataTransfer.dropEffect).toBe('copy')
+    }
+    // Back over its own folder's background: no promise of a move.
+    expect(useDragStore.getState().dropTargetPanelId).toBeNull()
+  })
+
   it('".." with no parent refuses the drop cleanly', () => {
     seedTab('left', [entry('/work/dir/a.txt')], { parentId: null })
     const handler = vi.fn().mockReturnValue(true)
